@@ -1,7 +1,7 @@
-# Diagrams for /proposal
+# Diagrams
 
 ## Contents
-- Shared rules: file, classes, sizes, arrowhead, legend
+- Shared rules: file, classes, sizes, arrowhead, legend, motion
 - Boxes: system context, container / component, deployment, network
 - Sequence
 - Entity-relationship (ER)
@@ -10,20 +10,21 @@
 
 ## Shared rules
 
-**One file per diagram,** `diagrams/<kind>-<name>.svg`: one `<svg>` with
+**One file per diagram,** `diagrams/<kind>-<name>.svg` in the skill's working folder: one `<svg>` with
 `xmlns="http://www.w3.org/2000/svg"`, a `viewBox`, `width` and `height` equal to the `viewBox`'s
 size, `role="img"`, and a `<title>` as its first child saying what it shows in one sentence. No
 `style` and no colours: the page styles it, in light and dark, and shrinks it when it doesn't fit.
 
 **Classes,** all styled by `page.html`:
-- shapes: `box` a part, ours or the readers'; add `new` for what the proposal adds or changes against
+- shapes: `box` a part, ours or the readers'; add `new` for what the change adds or changes against
   today, `ext` for what is outside our and the readers' control; `group` a dashed boundary;
 - lines: `line` a request or a data path; add `reply` for a reply, `dev` for a dev-only path, `new`
-  for a line the proposal adds; `life` a sequence lifeline; `head` the arrowhead;
+  for a line the change adds; `life` a sequence lifeline; `head` the arrowhead;
 - text: `title` a box's name (13px), `sub` its second line (11px), `label` a line's label (11px),
   `note` a remark beside a lifeline (11px), `group-label` a boundary's name (10px, capitals); add
   `mid` to centre a text on its x, `end` to end it there;
 - marks: `step` a numbered circle, with `check` for a check that can refuse; `step-n` its number.
+- order: `at-<k>`, see Motion.
 
 On a flow that is new from end to end, nothing is `new`: the style marks a change against today.
 
@@ -49,6 +50,16 @@ file's name, because two diagrams pasted into one page must not share an id:
 
 Every line that points uses `marker-end="url(#arrow-<kind>-<name>)"`.
 
+**Motion.** The page brings the diagram in once, in the order you give, so the reader follows
+the story the way you would tell it. Give each mark that comes in an order class `at-<k>`, `k` from
+1 to 10, in reading order; marks that come in together share a `k`, and every text takes the `k`
+of the box, line or step it belongs to. Each kind's recipe says what comes in when. A solid `line`
+(not `reply` or `dev`) also gets `pathLength="1"`, so it draws itself from start to end; a dashed
+line never does, because `pathLength` would scale its dashes away. Lifelines, groups, their labels
+and the arrowhead get no `k`: they are there from the start. Nothing moves under
+`prefers-reduced-motion` or in print, and a page may hold a diagram still until it is in view, so
+the finished picture has to read on its own. More than 10 steps of story: the rest share `at-10`.
+
 **The legend** goes in the page, under the diagram, and lists only the marks this diagram uses, in
 these words: `new` New or changed · `ext` Outside our and your control · `group` Boundary · `line`
 Request or data · `reply` Reply · `dev` Dev only · `step` Step, in order · `check` Check that can
@@ -65,7 +76,9 @@ One recipe, four meanings:
 | Deployment | what runs where: services, functions, stores | places, nested at most twice: account, then VPC or cluster; `dev` or `prod` in the label | the main calls between the parts, so none looks cut off |
 | Network | the gates and what sits behind them: load balancers, gateways, endpoints, firewalls | trust zones and subnets | allowed traffic, labelled with the port or protocol; `dev` for dev-only paths |
 
-Put the readers' side on the left and ours on the right, so traffic reads left to right. Two kinds
+Put the readers' side on the left and ours on the right, so traffic reads left to right. Order: the
+first box the story starts from is `at-1`; then each line and the box it reaches, the line one `k`
+before its box, along the main path left to right; a box the story never reaches comes last. Two kinds
 of traffic between the same pair (push and poll) are two boxes for the outside party, one per kind.
 
 **Grid.** Column `c` at `x = 30 + 280·c`, row `r` at `y = 60 + 110·r`. A box is `160 × 56`,
@@ -94,14 +107,14 @@ the outer one 12px further out on the sides and bottom, and 22px higher.
   <defs><marker id="arrow-context-connect-page" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M 0 0 L 10 5 L 0 10 Z"/></marker></defs>
   <rect class="group" x="296" y="32" width="188" height="98" rx="10"/>
   <text class="group-label" x="306" y="49">OUR ACCOUNT</text>
-  <rect class="box ext" x="30" y="60" width="160" height="56" rx="8"/>
-  <text class="title" x="42" y="83">Portal users</text>
-  <text class="sub" x="42" y="101">in a browser</text>
-  <line class="line" x1="190" y1="88" x2="310" y2="88" marker-end="url(#arrow-context-connect-page)"/>
-  <text class="label mid" x="250" y="82">HTTPS</text>
-  <rect class="box new" x="310" y="60" width="160" height="56" rx="8"/>
-  <text class="title" x="322" y="83">Connect page</text>
-  <text class="sub" x="322" y="101">one button</text>
+  <rect class="box ext at-1" x="30" y="60" width="160" height="56" rx="8"/>
+  <text class="title at-1" x="42" y="83">Portal users</text>
+  <text class="sub at-1" x="42" y="101">in a browser</text>
+  <line class="line at-2" pathLength="1" x1="190" y1="88" x2="310" y2="88" marker-end="url(#arrow-context-connect-page)"/>
+  <text class="label mid at-2" x="250" y="82">HTTPS</text>
+  <rect class="box new at-3" x="310" y="60" width="160" height="56" rx="8"/>
+  <text class="title at-3" x="322" y="83">Connect page</text>
+  <text class="sub at-3" x="322" y="101">one button</text>
 </svg>
 ```
 
@@ -128,7 +141,9 @@ characters, so it never sits on a lifeline the line crosses.
 (valid? allowed?) is a `step check`; an action or a change to the data (`user clicks Allow`,
 `Bronze → Silver`) is a plain `step`.
 
-A step the proposal adds to a flow that exists today is a `line new`.
+A step the change adds to a flow that exists today is a `line new`. Order: step `k` is `at-<k>`,
+its circle, number, line, label and note alike; the headers and lifelines are there from the
+start.
 `viewBox` = `0 0 (180·lifelines) (60 + 44·(steps + 1))`.
 
 ```svg
@@ -141,24 +156,24 @@ A step the proposal adds to a flow that exists today is a `line new`.
   <rect class="box" x="196" y="16" width="148" height="36" rx="8"/>
   <text class="title mid" x="270" y="39">API</text>
   <line class="life" x1="270" y1="52" x2="270" y2="176"/>
-  <circle class="step" cx="90" cy="104" r="9"/><text class="step-n" x="90" y="108">1</text>
-  <line class="line" x1="99" y1="104" x2="270" y2="104" marker-end="url(#arrow-sequence-key-check)"/>
-  <text class="label mid" x="184" y="98">request + key</text>
-  <circle class="step check" cx="270" cy="148" r="9"/><text class="step-n" x="270" y="152">2</text>
-  <text class="note end" x="254" y="152">key valid? else 401</text>
+  <circle class="step at-1" cx="90" cy="104" r="9"/><text class="step-n at-1" x="90" y="108">1</text>
+  <line class="line at-1" pathLength="1" x1="99" y1="104" x2="270" y2="104" marker-end="url(#arrow-sequence-key-check)"/>
+  <text class="label mid at-1" x="184" y="98">request + key</text>
+  <circle class="step check at-2" cx="270" cy="148" r="9"/><text class="step-n at-2" x="270" y="152">2</text>
+  <text class="note end at-2" x="254" y="152">key valid? else 401</text>
 </svg>
 ```
 
 ## Entity-relationship (ER)
 
-Which records exist and how they relate. At most 7 entities, and only the fields the proposal
+Which records exist and how they relate. At most 7 entities, and only the fields the change
 needs, at most 6 each. No arrowhead: an ER's lines don't point.
 
 **Entities.** Column `c` at `x = 30 + 320·c`; rows `70` apart below the tallest entity of the row
 above, the first at `y = 30`. An entity is a `box` `200` wide and `38 + 18·fields` high, `rx="8"`:
 its `title` at `(x + 12, y + 20)`, a `life` line across at `y + 30`, field `j` (from 0) as a `sub` at
 `(x + 12, y + 43 + 18·j)`, at most 22 characters, and its key mark (`PK`, `FK`) as a `sub end` at
-`(x + 188, same y)`. A field the proposal adds starts with `+ `; a new entity is a `box new`, its
+`(x + 188, same y)`. A field the change adds starts with `+ `; a new entity is a `box new`, its
 fields unmarked.
 
 **Relations.** A `line` from the middle of one field's row, at `y + 39 + 18·j`, to the other entity.
@@ -173,6 +188,10 @@ Its `label` is a verb of at most 12 characters that reads from the left entity t
 (`places`: customer places order), a `label mid` 6px above the middle of a straight part, at least
 8px from the ends' marks; beside a vertical part, a `label` at `(x + 8, middle + 4)`.
 `viewBox` = `0 0 (320·columns − 60) (the lowest entity's bottom + 30)`.
+
+Order: the entity the story is about is `at-1`; then each related entity, its relation one `k`
+before it, so a relation draws in toward the entity it brings. A relation's end marks and label take
+its `k`.
 
 ## Flowchart / activity
 
@@ -202,14 +221,19 @@ from lane to lane leaves a node's side and turns down in the gap below it.
 
 `viewBox` = `0 0 600 (90·rows + 20)`, or `0 0 (300·lanes + 60) (90·rows + 60)` with lanes.
 
+Order: the start is `at-1`; each node comes in with the line that reaches it, down the main path
+first, then a side branch after the decision it leaves; past 10, the rest share `at-10`.
+
 ## Checklist
 
 Before you start the next diagram, check this one:
-- [ ] It answers the question written for it in `facts.md`, and nothing else.
+- [ ] It answers the one question it was drawn for (in `facts.md`, for /proposal), and nothing else.
 - [ ] Within its limits: boxes, lines, steps, nodes, fields.
 - [ ] Every text fits its room: characters × its width, plus 10, at most the room.
 - [ ] Nothing overlaps; every line ends on an edge or a lifeline; all 16px inside the `viewBox`.
-- [ ] Names match the outline word for word.
+- [ ] Names match the text word for word (the outline, for /proposal).
 - [ ] `new` marks only what changes against today.
+- [ ] Every mark of the story has an `at-<k>`, in reading order; only solid lines have
+  `pathLength="1"`; the picture reads with no motion at all.
 - [ ] Classes only, no colours; `width` and `height` match the `viewBox`; a `<title>` first; the
   arrowhead id is `arrow-` and the file's name.

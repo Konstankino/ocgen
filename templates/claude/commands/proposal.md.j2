@@ -175,8 +175,10 @@ back in as few words as it takes.
 If I called the material confidential or sensitive, ask before you go on: the next calls reach the
 Artifact service. If an `Artifact` tool is in this session (load it with ToolSearch if it is listed as
 deferred), call it with `action: "quickstart"` and `intent: "other"` first: its page rules win where
-they differ from the template. Then copy `${CLAUDE_SKILL_DIR}/page.html` and fill it from the outline,
-`spec.md` and the SVG files, pasted in as they are. Add no content of your own: a change goes into
+they differ from the template. Read `${CLAUDE_SKILL_DIR}/publish.md` now: its Styling sets the page's
+role tokens from the organisation's design system, never a look of yours, and its other rules hold here
+too. Then copy `${CLAUDE_SKILL_DIR}/page.html` and fill it from the outline, `spec.md` and the SVG files,
+pasted in as they are. Add no content of your own: a change goes into
 the outline or the diagram first. The `<title>` is the page's name, 2 to 4 words naming the change
 ("One-Button Vendor Connect"), or the name I already use for it; never "Proposal: …". Each figure's
 caption is the question its diagram answers. If you can open the page in a browser, look at it in
@@ -186,8 +188,10 @@ the hand-off.
 ## 8. Publish a private Artifact
 Read the page once more for what must not leave this machine: no keys, tokens, passwords, account
 IDs or IP addresses, and no logo or brand styling of a real company.
-- **First time:** publish `.claude/notes/proposals/<slug>/<slug>.html` with no `url`, with
-  `icon: "diagram"` and a one-sentence `description`: what we propose and which option we recommend.
+- **First time:** publish `.claude/notes/proposals/<slug>/<slug>.html` with no `url` and no
+  `capabilities`, with `icon: "diagram"` and a one-sentence `description`: what we propose and which
+  option we recommend. The page is static and not edited in place: a change made in the Artifact comes
+  back into your files by the read below.
   Write the link into `facts.md` as `Artifact: <url>` straight away.
 - **Again** (`facts.md` has an `Artifact:` line): read that artifact first with `action: "read"` and
   bring any change made there into your files, then publish with that same `url`, so the readers'

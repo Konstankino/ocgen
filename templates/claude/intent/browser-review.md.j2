@@ -8,10 +8,17 @@
     opens one draft).
   - **The command** for me to run: `gh issue create --title "<title>" --body-file .claude/intent/drafts/<name>.md`
     — it files the draft as it stands, my edits included.
+  - **The Artifact:** before that command, publish it as a private Artifact by
+    `${CLAUDE_SKILL_DIR}/publish.md`, in the page `${CLAUDE_SKILL_DIR}/draft.html`, with a diagram by
+    `${CLAUDE_SKILL_DIR}/diagrams.md` only where a flow needs one, and give me its link. From then on,
+    before every write to the draft, pull the Artifact's edits in first, and do the same before you
+    give me a `gh` command, so what people edited there is filed too. The draft's file stays what
+    GitHub gets.
 - **Never create the issue yourself** — no `gh issue create`, no API call. Wait for me to file it.
 - **Copy a draft to the clipboard only when I ask, from its file**, with the command in the Shell
   commands rule. Otherwise I copy it with the browser review's copy button.
 - **My edits are mine, and they skip the tone check:** re-read the draft before you use it again (to
-  quote, revise or fill in the Plan) — I may have changed it in the browser. Build on my version and
+  quote, revise or fill in the Plan), after pulling the Artifact's edits in — I may have changed it in
+  the browser or there. Build on my version and
   don't quietly put back what I removed; but if my edits dropped or softened a flaw of Medium or
   higher, or a pending approver, say so once — with the finding — and let me decide.

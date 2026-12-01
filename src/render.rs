@@ -2123,13 +2123,29 @@ impl Project {
                 )
                 .context("rendering proposal command")?,
             ));
-            // Its reference files sit beside SKILL.md and load only when the
-            // skill reaches them: the diagram recipes and the page template. Not
-            // rendered: the page's CSS braces aren't Jinja.
-            for file in ["diagrams.md", "page.html"] {
+        }
+        // The skills that publish what they draft as a private Artifact share its
+        // guide and the diagram recipes, each with the page it fills: the drafts'
+        // page, editable in place, or /proposal's static one. They sit beside
+        // SKILL.md and load only when the skill reaches them. Not rendered: the
+        // pages' CSS braces aren't Jinja. A user skill with the same name keeps
+        // its folder free of them.
+        let w = &self.claude.workflow;
+        for (name, on, page) in [
+            ("intent", w.intent, "draft.html"),
+            ("review-intent", w.intent, "draft.html"),
+            // /deliver drafts a pull request only for a goal from an intent.
+            ("deliver", w.deliver && w.intent, "draft.html"),
+            ("brief", self.brief_enabled(), "draft.html"),
+            ("proposal", self.proposal_enabled(), "page.html"),
+        ] {
+            if !on || self.skills.iter().any(|s| s.name == name) {
+                continue;
+            }
+            for file in ["publish.md", "diagrams.md", page] {
                 components.push((
-                    format!("skills/proposal/{file}"),
-                    templates::load(&format!("claude/proposal/{file}"))?,
+                    format!("skills/{name}/{file}"),
+                    templates::load(&format!("claude/artifact/{file}"))?,
                 ));
             }
         }

@@ -603,6 +603,7 @@ repo used for a plugin's marketplace and release workflow; `--team` enables
 .claude/skills/refine/SKILL.md       # /refine — propose, take reasoned push-back, iterate
 .claude/skills/brief/SKILL.md        # /brief — write the brief /deliver, /inquire or /workstreams reads first: an interview informed by the code, a dry run of the target, a live page; it ends with the command to type
 .claude/briefs/<slug>.md             # a /brief brief — type `brief` to edit it under its coverage strip in your browser (the folder's own .gitignore keeps it out of git)
+.claude/briefs/.artifact/            # a published brief's page, merge base and diagrams (git-ignored with the briefs)
 .claude/skills/deliver/SKILL.md      # /deliver — route → sharpen → requirements → plan → research → gated execution (you run it)
 .claude/skills/inquire/SKILL.md      # /inquire — understand a codebase with evidence and one hint per answer; resumable ledger with a live HTML view
 .claude/skills/intent/SKILL.md       # /intent — prompt → investigate → approved plan → numbered intent file (optional) → issue draft (you run it)
@@ -610,10 +611,12 @@ repo used for a plugin's marketplace and release workflow; `--team` enables
 .claude/skills/recap/SKILL.md        # /recap — fast-forward your branches, then a per-branch report of what changed since the last recap, plus new GitHub comments and reviews (you run it)
 .claude/skills/chapter/SKILL.md      # /chapter — one plain-language chapter about a part of the system, as a text file made to be read aloud
 .claude/notes/book/                  # /chapter's book: <NNN>-<slug>.txt, 000-contents.txt, glossary.txt, sources/ (its own .gitignore keeps it out of git)
-.claude/skills/proposal/             # /proposal — SKILL.md, diagrams.md (seven diagram recipes), page.html (the page template)
+.claude/skills/proposal/             # /proposal — SKILL.md, publish.md (publishing as a private Artifact), diagrams.md (seven diagram recipes, animated), page.html (the page template)
+.claude/skills/<intent, review-intent, deliver, brief>/ # beside each SKILL.md: publish.md, diagrams.md and draft.html, the editable drafts' page
 .claude/notes/proposals/<slug>/      # one proposal's working files: facts.md, outline.md, spec.md, diagrams/*.svg, <slug>.html (git-ignored)
 .claude/intent/issue-template.md     # /intent's GitHub issue structure — yours, written once
 .claude/intent/drafts/<name>.md      # an issue or pull request draft (/intent's, or any Claude writes) — type `draft` to edit, preview and copy it in your browser (git-ignored)
+.claude/intent/drafts/.artifact/     # each published draft's page, merge base and diagrams (git-ignored with the drafts; no list shows them)
 .claude/intent/viewer/               # the intent files' viewer and session records — type `adr` to read them (git-ignored)
 .claude/intent/view/<name>.md        # an intent file's reading copy in your language, with its page (git-ignored)
 .claude/intent/intent-template.md    # /intent's intent-file (ADR) structure — yours, written once
@@ -2063,6 +2066,44 @@ The reader is fixed in the skill's text. To change it, copy the template out wit
 init`. To add `/chapter` to an existing project, re-render it with `ocgen doctor [dir]`. Projects
 created by older versions get it switched on automatically.
 
+#### Drafts as private Artifacts
+
+What `/intent`, `/review-intent`, `/deliver` and `/brief` draft for other people is also published
+as a **private Claude Artifact** you can share, and `/proposal` publishes its page the same way. The
+shared rules live in `publish.md` beside each skill's `SKILL.md`.
+
+- **The Markdown file is still what gets filed.** The issue or pull request draft in
+  `.claude/intent/drafts/` (or the brief in `.claude/briefs/`) is what `gh … --body-file` sends,
+  and the word `draft` (or `brief`) still opens it in ocgen's local editor with a GitHub preview.
+- **Edit in place.** People who can edit the Artifact edit the draft right there: the page saves
+  itself as a new version. Before every later write to the draft, and before it hands you a `gh`
+  command, Claude reads the Artifact and merges those edits into the file, three-way against what it
+  published last. A change made on one side only is taken. If the same line was changed on both
+  sides, Claude shows you both and asks. It writes the merged file with Write or Edit, so ocgen's
+  approver, tone and line-wrap checks run on the edits too. Where the organisation doesn't offer
+  editing in place, or the viewer can't edit, the page is read-only and edits go through the file.
+- **When it publishes.** `/intent`, `/review-intent` and `/deliver` publish right after the draft is
+  first written. `/brief` publishes only once the brief's `Status:` is `ready`, or when you ask to
+  share it, since it rewrites the brief after every answer. The link goes into the draft as a last
+  line `<!-- Artifact: <url> -->`, which GitHub doesn't show.
+- **Styling is your organisation's.** The pages carry structure, semantic classes and role tokens
+  only, with no colour or typeface of their own. Before publishing, Claude takes the organisation's
+  default design system from the Artifact quickstart and sets the tokens from it. With none, it
+  follows Claude's own defaults for an Artifact page; where those give no value, the stand-ins are
+  the reader's own system colours and fonts.
+- **Animated diagrams, only in the Artifact.** Where a flow, a structure or an order would take a
+  paragraph to tell, Claude draws a diagram from the same recipes `/proposal` uses. The drafts' page
+  plays each diagram when it scrolls into view. The Markdown stays text, because GitHub can't play
+  diagrams.
+- **What stays here.** With no Artifact tool in the session, nothing is published and the local
+  editor is all there is. For material you called confidential, Claude asks first. Before every
+  publish it removes keys, tokens, passwords, account IDs and IP addresses, and it publishes a
+  security finding only after you say so. It never shares, pins or deletes the Artifact, and never
+  files anything on GitHub itself.
+- **The page's scripts.** The drafts' page renders Markdown with `marked` and cleans it with
+  DOMPurify, both from cdnjs at fixed versions and with integrity hashes. If they don't load, it
+  shows the Markdown as plain text.
+
 #### Writing a proposal for another team (`/proposal`)
 
 **`/proposal <what to propose>`** writes a short proposal page for another team and publishes it as
@@ -2078,7 +2119,9 @@ proposal or an architecture page for others; `/refine` is for talking a plan thr
 - **Diagrams:** it can draw seven kinds (system context, container / component, deployment, network,
   entity-relationship, sequence, flowchart / activity) and draws only those the readers need, usually
   2–3, as inline SVG from the recipes in `diagrams.md`. A diagram that holds for every option is drawn
-  once; what the proposal changes against today is highlighted.
+  once; what the proposal changes against today is highlighted. Each draws itself in once, in the
+  order the story is told: steps one after another, lines drawn from start to end, new parts lit as
+  they land. Nothing moves with reduced motion turned on or in print.
 - **Small steps:** each proposal has a folder in `.claude/notes/proposals/<slug>/`, kept out of git:
   `facts.md` (the evidence, what is to confirm, the artifact's link), `outline.md` (the page's text),
   `spec.md` (the exact names builders must match, at most 12 lines, only when they build), one SVG per
@@ -2091,7 +2134,10 @@ proposal or an architecture page for others; `/refine` is for talking a plan thr
   It checks the page for keys, tokens, account IDs and IP addresses first, asks before publishing what
   you called confidential, and never shares, pins or deletes the artifact. A session without the
   Artifact tool keeps the HTML file and says so.
-- **Page:** self-contained (no scripts, no external files), light and dark, readable on a phone. An
+- **Page:** self-contained (no scripts, no external files), light and dark, readable on a phone, and
+  styled by your organisation, not by ocgen (see [Drafts as private Artifacts](#drafts-as-private-artifacts)).
+  It is static: a change made in the Artifact comes back into the working files the next time you
+  run `/proposal <slug>`. An
   Artifact can't open the print dialog, so for a PDF print the local `<slug>.html`; figures stay
   whole. The page is in English unless you ask for another language.
 
@@ -2893,7 +2939,8 @@ seeds.toml               # blank-agent seed text (body + external prompt)
 claude/agent.md.j2              # one generic Claude subagent
 claude/CLAUDE.md.j2             # project instructions + roster
 claude/commands/*.md.j2         # multi / intake / refine / brief / fanout / workstreams / deliver / inquire / intent / review-intent / recap / chapter / proposal… (rendered as skills)
-claude/proposal/                # /proposal's diagram recipes and page template, copied beside its SKILL.md
+claude/artifact/                # publish.md, diagrams.md, page.html and draft.html: copied beside the SKILL.md of each
+                                # skill that publishes a private Artifact (/intent, /review-intent, /deliver, /brief, /proposal)
 claude/intent/*.md              # default /intent issue and intent-file templates (copied into new projects)
 claude/intent/*.md.j2           # /intent's shared text (writing standard, tone check, numbering, reading copy,
                                 # browser review), included by /intent and /review-intent
