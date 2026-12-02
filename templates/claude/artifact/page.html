@@ -2,49 +2,41 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
 /* A short document: header, a tinted summary, plain sections; only diagrams sit in panels. */
+/* tokens: begin */
+/* Role tokens, nothing else. Before publishing, the skill sets each role from the
+   organisation's design system in all four places (publish.md, Styling). These
+   stand-ins are the reader's own system colours and generic families, so the page
+   has no look of its own. */
 :root {
-  --bg: #f6f7f9;
-  --panel: #ffffff;
-  --ink: #16191f;
-  --muted: #586070;
-  --rule: #d6dbe3;
-  --accent: #0d7566;
-  --accent-soft: #e1f2ee;
-  --ext: #edf0f4;
-  --warn: #b0361f;
-  --code: #eceff4;
-  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --bg: Canvas;
+  --panel: Canvas;
+  --ink: CanvasText;
+  --muted: GrayText;
+  --rule: color-mix(in srgb, CanvasText 18%, Canvas);
+  --accent: LinkText;
+  --accent-soft: color-mix(in srgb, LinkText 12%, Canvas);
+  --ext: color-mix(in srgb, CanvasText 6%, Canvas);
+  --warn: ActiveText;
+  --code: color-mix(in srgb, CanvasText 7%, Canvas);
+  --sans: system-ui, sans-serif;
+  --mono: ui-monospace, monospace;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #111419;
-    --panel: #1a1e25;
-    --ink: #e6e9ee;
-    --muted: #a0a8b6;
-    --rule: #343b47;
-    --accent: #4dc1ac;
-    --accent-soft: #163731;
-    --ext: #232831;
-    --warn: #f08a72;
-    --code: #232831;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #111419;
-  --panel: #1a1e25;
-  --ink: #e6e9ee;
-  --muted: #a0a8b6;
-  --rule: #343b47;
-  --accent: #4dc1ac;
-  --accent-soft: #163731;
-  --ext: #232831;
-  --warn: #f08a72;
-  --code: #232831;
   color-scheme: dark;
 }
+/* Print: light on paper. */
+@media print {
+  :root:root:root {
+    color-scheme: light;
+  }
+}
+/* tokens: end */
 * { box-sizing: border-box; }
 body { background: var(--bg); color: var(--ink); font: 16px/1.55 var(--sans); }
 main {
@@ -99,6 +91,7 @@ tbody th { font-weight: 600; }
 footer { padding-block: 20px 0; border-top: 1px solid var(--rule); font-size: 13px; color: var(--muted); }
 footer p { margin: 4px 0; }
 
+/* diagrams: begin */
 /* Diagrams: the classes the recipes draw with. */
 svg text { font-family: var(--sans); fill: var(--ink); }
 svg .title { font-size: 13px; font-weight: 600; }
@@ -120,6 +113,35 @@ svg .head { fill: var(--ink); }
 svg .step { fill: var(--ink); }
 svg .check { fill: var(--warn); }
 svg .step-n { font-size: 10px; font-weight: 700; text-anchor: middle; fill: var(--panel); }
+/* Motion: a mark with an order class (at-1 first) comes in once, in that order; a
+   solid line with pathLength="1" draws itself; a new mark lights up as it lands. It
+   plays on load; a page with a script may hold a diagram still (.diagram.waiting)
+   until it scrolls into view. */
+@keyframes diagram-in { from { opacity: 0; } }
+@keyframes diagram-draw { from { stroke-dashoffset: 1; } }
+@keyframes diagram-land { 0% { opacity: 0; } 45% { opacity: 1; stroke-width: 3; } }
+svg [class^="at-"], svg [class*=" at-"] { animation: diagram-in .4s ease-out both; }
+svg .line[pathLength] { stroke-dasharray: 1; animation-name: diagram-draw; animation-duration: .6s; }
+svg .new[class*=" at-"] { animation-name: diagram-land; animation-duration: 1.2s; }
+svg .line.new[pathLength] { animation-name: diagram-draw; }
+svg .at-1 { animation-delay: .1s; }
+svg .at-2 { animation-delay: .4s; }
+svg .at-3 { animation-delay: .7s; }
+svg .at-4 { animation-delay: 1s; }
+svg .at-5 { animation-delay: 1.3s; }
+svg .at-6 { animation-delay: 1.6s; }
+svg .at-7 { animation-delay: 1.9s; }
+svg .at-8 { animation-delay: 2.2s; }
+svg .at-9 { animation-delay: 2.5s; }
+svg .at-10 { animation-delay: 2.8s; }
+.diagram.waiting svg [class^="at-"], .diagram.waiting svg [class*=" at-"] { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  svg [class^="at-"], svg [class*=" at-"] { animation: none; }
+}
+@media print {
+  svg [class^="at-"], svg [class*=" at-"] { animation: none; }
+}
+/* diagrams: end */
 
 @media (max-width: 600px) {
   h1 { font-size: 26px; }
@@ -128,19 +150,6 @@ svg .step-n { font-size: 10px; font-weight: 700; text-anchor: middle; fill: var(
 }
 /* Print from the local file (an Artifact can't open the print dialog): light on paper. */
 @media print {
-  :root:root:root {
-    --bg: #ffffff;
-    --panel: #ffffff;
-    --ink: #000000;
-    --muted: #444b57;
-    --rule: #c9ced6;
-    --accent: #0d7566;
-    --accent-soft: #e1f2ee;
-    --ext: #edf0f4;
-    --warn: #b0361f;
-    --code: #eceff4;
-    color-scheme: light;
-  }
   main { max-width: none; padding-block: 0; }
   figure, pre { break-inside: avoid; }
   .diagram { overflow: visible; }

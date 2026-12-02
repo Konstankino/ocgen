@@ -57,8 +57,15 @@ jobs:
       - name: Sandbox (Landlock only — no bubblewrap, user namespaces restricted)
         if: matrix.sandbox == 'landlock'
         run: |
-          sudo apt-get remove -y bubblewrap || true
+          # dpkg, not apt-get: on ubuntu-26.04 apt also upgrades firefox to its
+          # snap to resolve the removal; when the snap store doesn't answer,
+          # that aborts it and bubblewrap stays. Dependants go unresolved,
+          # which this throwaway runner never needs.
+          sudo dpkg --remove --force-depends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          # A bwrap left on PATH is picked before Landlock, and the tests
+          # would then fail on the backend, far from the cause.
+          if command -v bwrap; then echo "::error::bwrap is still on PATH"; exit 1; fi
       - name: The hooks' sandbox, first
         run: cargo test --locked --test hook_sandbox -- --nocapture --test-threads=1
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
