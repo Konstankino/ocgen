@@ -1142,6 +1142,114 @@ fn the_hook_is_silent_elsewhere_and_a_probe_changes_nothing() {
     assert!(calls(dir.path()).is_empty());
 }
 
+/// Give `repo` a commit and a linked worktree where Claude Code puts a
+/// session's (`.claude/worktrees/w1`); the worktree's folder.
+fn add_worktree(repo: &Path) -> std::path::PathBuf {
+    let id = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    let id = [&id[..], &["-c", "commit.gpgsign=false"]].concat();
+    git(
+        repo,
+        &[&id[..], &["commit", "-q", "--allow-empty", "-m", "init"]].concat(),
+    );
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worktree-w1",
+            ".claude/worktrees/w1",
+        ],
+    );
+    repo.join(".claude/worktrees/w1")
+}
+
+/// Claude Code runs a worktree session's hooks with the main checkout as
+/// `CLAUDE_PROJECT_DIR`, and lets the session write only in its worktree: the
+/// request written there is answered there, beside it.
+#[test]
+fn a_worktree_sessions_request_is_answered_in_its_worktree() {
+    let dir = widgets();
+    let gh = fake_gh(dir.path());
+    reply(dir.path(), 0, br#"{"number": 1635}"#, "", 0);
+    let wt = add_worktree(dir.path());
+    let file = put_request(
+        &wt,
+        &json!({ "requested_at": "r1", "requests": [{ "get": "repos/{owner}/{repo}/pulls/1635" }] }),
+    );
+    let o = ocgen::hooks::run(
+        "github-read",
+        &write_event(&for_shell(&file)),
+        &env(dir.path(), &gh, &[]),
+    );
+    let ctx = context(&o);
+    assert!(
+        ctx.contains("1 answered, 0 answered with an error"),
+        "{ctx}"
+    );
+    let a = answer(&wt);
+    assert_eq!(a["request"]["requested_at"], "r1");
+    assert_eq!(a["repos"], json!(["acme/widgets"]), "the same remotes");
+    assert!(response(&wt, &a["responses"][0]).contains("1635"));
+    assert!(
+        !dir.path().join(github::ANSWER).exists(),
+        "nothing lands in the main checkout, where the session can't read"
+    );
+    assert_eq!(calls(dir.path()).len(), 1);
+}
+
+/// The project may be a folder of the repository: in a worktree, its request is
+/// in that folder there.
+#[test]
+fn a_worktree_request_is_the_projects_folder_there() {
+    let dir = widgets();
+    let gh = fake_gh(dir.path());
+    reply(dir.path(), 0, b"{}", "", 0);
+    let wt = add_worktree(dir.path());
+    let project = dir.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    let e = env(&project, &gh, &[]);
+    let req = json!({ "requests": [{ "get": "repos/acme/widgets" }] });
+
+    // The repository's root in the worktree isn't the project's folder.
+    let at_root = put_request(&wt, &req);
+    let o = ocgen::hooks::run("github-read", &write_event(&for_shell(&at_root)), &e);
+    assert_eq!((o.code, o.stdout.as_str()), (0, ""));
+
+    let file = put_request(&wt.join("app"), &req);
+    let o = ocgen::hooks::run("github-read", &write_event(&for_shell(&file)), &e);
+    assert!(context(&o).contains(github::ANSWER));
+    assert_eq!(answer(&wt.join("app"))["status"], "ok");
+    assert_eq!(calls(dir.path()).len(), 1);
+}
+
+/// Only worktrees of the project's own repository count: a request in another
+/// repository — whose remotes are other repositories — or in a folder of the
+/// worktree that isn't the project's is not answered.
+#[test]
+fn a_request_outside_the_projects_worktrees_is_not_answered() {
+    let dir = widgets();
+    let gh = fake_gh(dir.path());
+    reply(dir.path(), 0, b"{}", "", 0);
+    let wt = add_worktree(dir.path());
+    let other = repo(&[("origin", "https://github.com/acme/secret.git")]);
+    add_worktree(other.path());
+    let e = env(dir.path(), &gh, &[]);
+    let req = json!({ "requests": [{ "get": "repos/{owner}/{repo}" }] });
+    for file in [
+        put_request(other.path(), &req),
+        put_request(&other.path().join(".claude/worktrees/w1"), &req),
+        put_request(&wt.join("sub"), &req),
+    ] {
+        let o = ocgen::hooks::run("github-read", &write_event(&for_shell(&file)), &e);
+        assert_eq!((o.code, o.stdout.as_str()), (0, ""), "{}", file.display());
+        let notes = file.parent().unwrap();
+        assert_eq!(files_in(notes), ["request.json"], "{}", file.display());
+    }
+    assert!(calls(dir.path()).is_empty());
+}
+
 // ------------------------------------------------------------- generation --
 
 fn claude(name: &str, sandbox: bool, credentials: bool) -> Project {

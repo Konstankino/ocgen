@@ -2233,6 +2233,12 @@ WSL1) `gh` may run, but the request stays the read-only way. Every Claude projec
   in all (the hook's timeout is 5). gh not installed or not logged in, no network, or a used-up
   rate limit stops the rest, with the reason in the answer file. Under WSL with no Linux gh, the
   hook runs the Windows `gh.exe` with its login.
+- **In a worktree session.** Claude Code runs hooks with the main checkout as
+  `CLAUDE_PROJECT_DIR`, yet lets a worktree session write only in its worktree. So a request in
+  the project's folder of another worktree of the same repository is answered there, beside it.
+  A worktree shares the repository's remotes, so the same repositories are readable; a request in
+  any other repository gets no answer. `recap-github` and `aws-read` answer theirs the same way,
+  and `aws-read` still takes its settings from the main checkout.
 - **Needs ocgen on PATH.** The script fallback does nothing, so without ocgen Claude asks you to
   run the gh command. `ocgen verify` checks the hook, and fails when a settings file sets
   `OCGEN_GITHUB_GH`, the tests' stand-in for gh.
