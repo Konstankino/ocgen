@@ -1157,6 +1157,54 @@ fn the_hook_is_silent_elsewhere_and_a_probe_changes_nothing() {
     assert_eq!(gh_log(dir.path()), "");
 }
 
+/// Claude Code runs a worktree session's hooks with the main checkout as
+/// `CLAUDE_PROJECT_DIR`, and lets the session write only in its worktree: the
+/// request written there is answered there.
+#[test]
+fn a_worktree_sessions_request_is_answered_in_its_worktree() {
+    let dir = repo("https://github.com/acme/widgets.git");
+    let gh = fake_gh(dir.path(), 0, &answer(), "");
+    git(
+        dir.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+    git(
+        dir.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worktree-w1",
+            ".claude/worktrees/w1",
+        ],
+    );
+    let wt = dir.path().join(".claude/worktrees/w1");
+    let file = wt.join(recap::REQUEST);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"{"branches":[]}"#).unwrap();
+    let o = ocgen::hooks::run(
+        "recap-github",
+        &write_event(&for_shell(&file)),
+        &env(dir.path(), &gh, &[]),
+    );
+    assert!(context(&o).contains(recap::RESULT));
+    assert_eq!(result(&wt)["status"], "ok");
+    assert!(!dir.path().join(recap::RESULT).exists());
+}
+
 // ------------------------------------------------------------- generation --
 
 fn claude(name: &str) -> Project {

@@ -1959,40 +1959,13 @@ impl<'a> Hook<'a> {
             p if file.is_empty() || p.is_absolute() || drive => p.to_path_buf(),
             p => project.join(p),
         };
-        let git = |dir: &Path, what: &str| {
-            let o = Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(["rev-parse", what])
-                .stdin(Stdio::null())
-                .output()
-                .ok()?;
-            let out = String::from_utf8_lossy(&o.stdout)
-                .trim_end_matches(['\n', '\r'])
-                .to_string();
-            o.status.success().then_some(out)
-        };
-        // The repository a folder belongs to, shared by all its worktrees.
-        let common =
-            |dir: &Path| git(dir, "--git-common-dir").and_then(|c| dir.join(c).canonicalize().ok());
-        let Some(dir) = file.parent().filter(|_| !file.as_os_str().is_empty()) else {
+        let Some((top, inside)) = other_worktree(&file, &project) else {
             return project;
         };
-        let Some(top) = git(dir, "--show-toplevel").filter(|t| !t.is_empty()) else {
-            return project;
-        };
-        if git(&project, "--show-toplevel").as_deref() == Some(top.as_str())
-            || common(dir).is_none()
-            || common(dir) != common(&project)
-        {
-            return project;
-        }
-        let prefix = git(&project, "--show-prefix").unwrap_or_default();
-        let inside = Path::new(&top).join(prefix.trim_end_matches('/'));
-        if !prefix.is_empty() && inside.is_dir() {
+        if inside.is_dir() {
             inside
         } else {
-            PathBuf::from(top)
+            top
         }
     }
 
@@ -3195,7 +3168,9 @@ impl<'a> Hook<'a> {
         let Some(root) = self.wrote(crate::aws::REQUEST) else {
             return Outcome::allow();
         };
-        let settings = crate::render::Project::load_state(&root)
+        // The settings are the project's, in the main checkout even when the
+        // request is in a worktree, which may hold no ocgen state.
+        let settings = crate::render::Project::load_state(&self.project())
             .map(|p| p.claude.aws)
             .unwrap_or_default();
         let cli = crate::aws::Cli {
@@ -3251,7 +3226,13 @@ impl<'a> Hook<'a> {
         post_tool_note(crate::broker::answer(&job))
     }
 
-    /// The project, when this event is a file tool's write of its file `rel`.
+    /// Where this event, a file tool's write, wrote the project's file `rel`:
+    /// the project, or the project's folder in another worktree of its
+    /// repository. Claude Code runs a worktree session's hooks with the main
+    /// checkout as `CLAUDE_PROJECT_DIR`, yet lets that session write only in its
+    /// worktree; a request it writes there is answered there, beside it, where it
+    /// can read the answer. A worktree shares its repository's remotes, so the
+    /// GitHub reads it allows are the same.
     fn wrote(&self, rel: &str) -> Option<PathBuf> {
         let path = self
             .json
@@ -3263,7 +3244,16 @@ impl<'a> Hook<'a> {
             p if p.is_absolute() => p.to_path_buf(),
             p => root.join(p),
         };
-        (relative_to(&file, &root).as_deref() == Some(rel)).then_some(root)
+        if relative_to(&file, &root).as_deref() == Some(rel) {
+            return Some(root);
+        }
+        // Git runs only for a write that could be the file, not for every write.
+        let slashed = file.to_string_lossy().replace('\\', "/");
+        if !slashed.ends_with(&format!("/{rel}")) {
+            return None;
+        }
+        let (_, there) = other_worktree(&file, &root)?;
+        (relative_to(&file, &there).as_deref() == Some(rel)).then_some(there)
     }
 
     /// ConfigChange: log every settings/skills change made during a session to
@@ -3702,6 +3692,34 @@ fn linked_worktree(cwd: &Path, project: &Path) -> Option<Linked> {
         main: at(main_top),
         name,
     })
+}
+
+/// When `file` is in another checkout of `project`'s repository (a worktree;
+/// checkouts of one repository share git's common dir): that checkout's root,
+/// and the project's folder in it (the same path below the root as `project`'s).
+/// `None` for a file in `project`'s own checkout, in another repository, or
+/// outside git.
+fn other_worktree(file: &Path, project: &Path) -> Option<(PathBuf, PathBuf)> {
+    let rev = |dir: &Path, what: &str| git_line(dir, &["rev-parse", what]);
+    // The repository a folder belongs to, shared by all its worktrees.
+    let common =
+        |dir: &Path| rev(dir, "--git-common-dir").and_then(|c| dir.join(c).canonicalize().ok());
+    let dir = file.parent().filter(|_| !file.as_os_str().is_empty())?;
+    let top = rev(dir, "--show-toplevel").filter(|t| !t.is_empty())?;
+    if rev(project, "--show-toplevel").as_deref() == Some(top.as_str()) {
+        return None;
+    }
+    let theirs = common(dir)?;
+    if common(project).as_ref() != Some(&theirs) {
+        return None;
+    }
+    let prefix = rev(project, "--show-prefix").unwrap_or_default();
+    let top = PathBuf::from(top);
+    let inside = match prefix.trim_end_matches('/') {
+        "" => top.clone(),
+        p => top.join(p),
+    };
+    Some((top, inside))
 }
 
 /// Where, in a worktree's project folder, the copies [`mirror_notes`] made are

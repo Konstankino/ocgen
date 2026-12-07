@@ -778,6 +778,65 @@ fn the_aws_read_hook_answers_the_request_file() {
     assert!(o.stdout.is_empty(), "{o:?}");
 }
 
+/// Claude Code runs a worktree session's hooks with the main checkout as
+/// `CLAUDE_PROJECT_DIR`, and lets the session write only in its worktree. The
+/// request written there is answered; the settings still come from the main
+/// checkout, where Claude Code reads the project's settings too (the worktree
+/// has no ocgen state unless it is committed).
+#[test]
+fn the_aws_read_hook_answers_a_worktree_sessions_request() {
+    let dir = tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    let mut p = claude("English", true);
+    p.agents.clear();
+    p.scaffold(dir.path(), false).unwrap();
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "worktree-w1",
+        ".claude/worktrees/w1",
+    ]);
+    let wt = dir.path().join(".claude/worktrees/w1");
+    write_request(&wt, serde_json::json!([["ec2", "describe-vpcs"]]));
+    let env: std::collections::HashMap<String, String> = [
+        (
+            "CLAUDE_PROJECT_DIR".to_string(),
+            ocgen::paths::for_shell(dir.path()),
+        ),
+        (
+            "OCGEN_AWS_CLI".to_string(),
+            fake_aws(dir.path(), "123456789012"),
+        ),
+    ]
+    .into();
+    let req = ocgen::paths::for_shell(&wt.join(ocgen::aws::REQUEST));
+    let payload =
+        serde_json::json!({ "tool_name": "Write", "tool_input": { "file_path": req } }).to_string();
+    let o = ocgen::hooks::run("aws-read", &payload, &env);
+    assert_eq!(o.code, 0);
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    let note = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        note.contains("ec2 describe-vpcs") && note.contains("— ok"),
+        "{note}"
+    );
+}
+
 fn walk(root: &Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut todo = vec![root.to_path_buf()];
