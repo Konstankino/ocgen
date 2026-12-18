@@ -20,7 +20,7 @@ use anyhow::{Context, Result};
 /// are copied too: Claude Code can fall back to the main checkout's, but the
 /// model can't — a user-run skill such as /deliver is never in its skills list,
 /// so with no `.claude/skills/` in the worktree it decides the skill is missing.
-pub const WORKTREE_COPIES: [&str; 12] = [
+pub const WORKTREE_COPIES: [&str; 13] = [
     "CLAUDE.md",
     ".mcp.json",
     ".claude/settings.json",
@@ -33,6 +33,7 @@ pub const WORKTREE_COPIES: [&str; 12] = [
     ".claude/agents/**",
     ".claude/commands/**",
     ".claude/skills/**",
+    ".claude/workflows/*.js",
 ];
 
 /// Kept out of git along with [`WORKTREE_COPIES`], but never a gap: the agents'

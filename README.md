@@ -630,6 +630,8 @@ repo used for a plugin's marketplace and release workflow; `--team` enables
 .claude/hooks/*.sh                   # gate scripts, loop guard, optional notify/format/audit hooks
 .claude/output-styles/ocgen-concise.md
 .mcp.json                            # project MCP servers (`ocgen add mcp`)
+.claude/workflows/review-wave.js     # one wave of the review check as a workflow script (with a reviewer; /deliver and /workstreams start it)
+REVIEW.md                            # the reviewer's standard for /code-review and Claude Code Review — yours, written once (with a reviewer)
 .claude/rules/*.md                   # the workflow (and team) rules every session loads
 .claude/statusline.sh                # the status line (optional)
 .claude/.ocgen-state.json            # ocgen's record of the project: `apply`, `doctor` and the hooks read it
@@ -745,6 +747,36 @@ checks; **`/workstreams`** runs it on the integrated change, sending each findin
 back to the worker whose workstream owns it (one that fits no single workstream is reported to you
 as unresolved). Without a reviewer, `/deliver` checks conformance itself, exactly as before, and the
 coordinator gets no review loop.
+
+**A wave as a workflow.** With a reviewer, ocgen also writes `.claude/workflows/review-wave.js`, one
+wave of the loop as a Claude Code [workflow](https://code.claude.com/docs/en/workflows) script,
+and `/deliver` and `/workstreams` start it for each wave (the Workflow tool, `args.packs` the
+absolute path of each pack file; from the second wave on, `args.sentBack` and `args.confirmed`).
+The script runs the three angles blind, as the project's own `reviewer` agent type, one more time
+for a run that dies; merges findings with one call that can't drop any (an index it leaves out
+stays a finding of its own); has a fresh `reviewer` run try to disprove each finding, with the
+claim, its place, the fix and the pack but never the finder's reasoning; and returns each run's
+verdict, every finding with its status, `sendBack` and `unresolved`. The rework rounds and the
+implementer stay with the lead.
+- **Why:** the fan-out runs the same way each time, instead of as the lead reads the rules; a wave
+  stopped by a usage limit resumes from the runs that finished (`p` in `/workflows`, Claude Code
+  2.1.345+, and from where it stopped since 2.1.352); and the lead gets one result, not every report.
+- **Permissions:** `Workflow(review-wave)` is allowed in `settings.json` (with the permission
+  defaults), so the call doesn't ask each time; it runs only the reviewer, which changes nothing.
+- **Without it:** where the Workflow tool is missing (on Pro, until *Dynamic workflows* is turned on
+  in `/config`), refused or fails, the lead runs the wave itself exactly as the loop says. The
+  plugin output doesn't carry the script. A test runs the script in Node with Claude Code's
+  workflow calls stubbed (skipped where Node isn't installed).
+
+**REVIEW.md.** With a reviewer, ocgen starts a root `REVIEW.md` with the reviewer's standard: the
+three angles, accidents over insiders, evidence with `file:line`, at most five nits. Claude Code's
+`/code-review` (2.1.333+, and folder-level `REVIEW.md` files from 2.1.334) and Claude Code Review
+on pull requests read it from the default branch, so they look for what your reviewer looks for.
+It's yours: written once in the project's instruction language, never overwritten (like
+`CLAUDE.md`); `ocgen doctor` writes it again only if it's missing, so keep an empty one to opt out.
+To see whether a change to it finds more real bugs, run `/eval-builder` (beta, Claude Code
+2.1.346+, on a Claude subscription with telemetry on): it replays `/code-review` on your past
+pull requests and reports recall and noise.
 
 **The adversary loop.** The default team ends with `adversary`, a skeptic that hunts accidents:
 the ways ordinary, good-faith use of the change does harm. It checks what the explorer found, the implementer built and the reviewer approved,
@@ -2757,11 +2789,12 @@ Committing `.claude/` is optional. Both ways work:
 - **Not in git** (nothing under `.claude/` committed): `ocgen new`, `apply` and `doctor` add a
   block to the repository's `.git/info/exclude`. That file is local to your clone, never
   committed, and shared by all its worktrees. The block keeps ocgen's config out of git:
-  `.claude/` settings, rules, hooks, agents, skills, agent memory and state, plus `CLAUDE.md`,
+  `.claude/` settings, rules, hooks, agents, skills, workflow scripts, agent memory and state, plus `CLAUDE.md`,
   `.mcp.json` and `.claude/worktrees/`. Because the config is now git-ignored, the generated `.worktreeinclude`
   copies the settings, rules, hooks, status line, output styles, state file, `/intent` templates,
-  agents, commands, skills, agent memory, `CLAUDE.md` and `.mcp.json` into each new worktree. The copy is a snapshot taken when the
-  worktree is created. `git status` doesn't show these files in this clone.
+  agents, commands, skills, workflow scripts, agent memory, `CLAUDE.md` and `.mcp.json` into each new worktree. The copy is a snapshot taken when the
+  worktree is created. `git status` doesn't show these files in this clone. `REVIEW.md` isn't
+  among them: `/code-review` and Code Review read it only from the default branch, so commit it.
 - **In git:** commit `.claude/` and ignore only the local parts: `.claude/settings.local.json`,
   `.claude/worktrees/`, `.claude/notes/`, `.claude/loop-guard/`, `.claude/team/execution-*` and
   `.claude/agent-memory-local/`. Once anything under `.claude/` is tracked, ocgen stops adding the block and removes it. To
@@ -2909,8 +2942,8 @@ never overwrites them:
 - **Plugin evals** (`claude plugin eval`), and `claude plugin validate` in the release workflow.
 - **Path-scoped rules** (`paths:` in `.claude/rules/*.md`), `CLAUDE.local.md`, and monorepo
   options (`worktree.sparsePaths`, `claudeMdExcludes`).
-- **Workflow templates** (`.claude/workflows/*.js`), a `subagentStatusLine`, and `doctor`
-  warnings for settings that only apply after workspace trust.
+- **More workflow scripts** (`.claude/workflows/*.js`; the review wave is generated), a
+  `subagentStatusLine`, and `doctor` warnings for settings that only apply after workspace trust.
 
 ## Customising the templates
 

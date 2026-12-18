@@ -119,8 +119,10 @@ fn uncommitted_claude_config_is_kept_out_of_git_so_worktrees_copy_it() {
         ".claude/agent-memory-local/explorer/MEMORY.md"
     ));
     assert!(ignored(dir.path(), ".claude/worktrees/w1/x"));
-    // The copy list itself and the user's code stay visible.
+    // The copy list itself and the user's code stay visible, and so does
+    // REVIEW.md: /code-review reads it only from the default branch.
     assert!(!ignored(dir.path(), ".worktreeinclude"));
+    assert!(!ignored(dir.path(), "REVIEW.md"));
     assert!(!ignored(dir.path(), "src/main.rs"));
 
     let status = git_ok(

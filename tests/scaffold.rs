@@ -2893,6 +2893,8 @@ fn worktreeinclude_carries_claude_config_but_not_runtime_dirs() {
         ".claude/agents/**",
         ".claude/commands/**",
         ".claude/skills/**",
+        // The review wave's workflow script, which /deliver starts in a worktree too.
+        ".claude/workflows/*.js",
         // The agents' memory, kept by the lead in the main checkout.
         ".claude/agent-memory/**",
         ".claude/agent-memory-local/**",

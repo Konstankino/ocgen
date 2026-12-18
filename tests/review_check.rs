@@ -603,3 +603,317 @@ fn the_pipeline_summary_names_the_review_check() {
         "{without}"
     );
 }
+
+// ------------------------------------------------ the review-wave workflow --
+
+/// One wave as a workflow script: Claude Code runs its fan-out the same way each
+/// time, resumes it after a usage limit, and the lead gets one result instead of
+/// every report. Only a Claude team with a reviewer gets it.
+#[test]
+fn a_team_with_a_reviewer_gets_the_review_wave_workflow() {
+    let dir = scaffold(&claude("English"));
+    let js = read(dir.path(), ".claude/workflows/review-wave.js");
+    assert!(
+        js.starts_with("export const meta = {\n  name: 'review-wave',"),
+        "{js}"
+    );
+    assert!(js.contains("const REVIEWER = 'reviewer'\n"), "{js}");
+    assert!(!js.contains("{{") && !js.contains("{%"), "unrendered Jinja");
+    // The project's own Workflow call doesn't ask each time.
+    let s: serde_json::Value =
+        serde_json::from_str(&read(dir.path(), ".claude/settings.json")).unwrap();
+    let allow: Vec<&str> = s["permissions"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(allow.contains(&"Workflow(review-wave)"), "{allow:?}");
+    // /deliver and /workstreams start it for each wave, and say what to do without it.
+    for skill in ["deliver", "workstreams"] {
+        let md = read(dir.path(), &format!(".claude/skills/{skill}/SKILL.md"));
+        assert!(md.contains("`review-wave` workflow"), "{skill}: {md}");
+        assert!(md.contains("args.packs"), "{skill}: {md}");
+        assert!(md.contains("without the Workflow tool"), "{skill}: {md}");
+    }
+
+    // A renamed reviewer is the agent type the workflow runs.
+    let mut p = claude("English");
+    p.agents
+        .iter_mut()
+        .find(|a| a.role == "reviewer")
+        .unwrap()
+        .name = "critic".into();
+    let js = read(scaffold(&p).path(), ".claude/workflows/review-wave.js");
+    assert!(js.contains("const REVIEWER = 'critic'\n"), "{js}");
+
+    // No reviewer: no workflow, no rule, nothing in the skills.
+    let dir = scaffold(&claude_with("English", &without_reviewer()));
+    assert!(!dir.path().join(".claude/workflows/review-wave.js").exists());
+    let s = read(dir.path(), ".claude/settings.json");
+    assert!(!s.contains("Workflow(review-wave)"), "{s}");
+    let md = read(dir.path(), ".claude/skills/deliver/SKILL.md");
+    assert!(!md.contains("review-wave"), "{md}");
+}
+
+/// The script itself, run in Node with Claude Code's workflow globals stubbed:
+/// each run is blind to the others, a run that dies runs once more, the merge
+/// can't drop a finding, the confirming run never sees the finder's evidence,
+/// and the list to send back holds exactly the confirmed Critical/High findings,
+/// Broken precedents and duplicates. Skipped where Node isn't installed.
+#[test]
+fn the_review_wave_script_runs_the_loop_the_rules_describe() {
+    let Ok(node) = which_node() else {
+        eprintln!("skipped: node not found");
+        return;
+    };
+    let dir = scaffold(&claude("English"));
+    let script = dir.path().join(".claude/workflows/review-wave.js");
+    let harness = dir.path().join("harness.mjs");
+    fs::write(&harness, HARNESS).unwrap();
+    let run = |scenario: serde_json::Value| -> serde_json::Value {
+        let out = std::process::Command::new(&node)
+            .arg(&harness)
+            .arg(&script)
+            .arg(scenario.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "node failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // The first wave.
+    let out = run(serde_json::json!({
+        "args": { "packs": ["/abs/pack.md"] },
+        "review": {
+            "conformance": [{ "verdict": "REWORK", "findings": [
+                { "severity": "Medium", "kind": "broken-precedent", "precedent": "errors-are-wrapped",
+                  "file": "src/a.rs", "line": 10, "problem": "the error is not wrapped",
+                  "evidence": "EVIDENCE-ONE", "fix": "wrap it", "confidence": 90 }
+            ] }],
+            "correctness": [null, { "verdict": "REWORK", "findings": [
+                { "severity": "High", "kind": "finding", "file": "src/a.rs", "line": 12,
+                  "problem": "it panics on empty input", "evidence": "EVIDENCE-TWO",
+                  "fix": "check the length", "confidence": 80 },
+                { "severity": "Low", "kind": "finding", "file": "src/b.rs", "line": 3,
+                  "problem": "a typo in a message", "evidence": "EVIDENCE-THREE", "fix": "fix the typo" }
+            ] }],
+            "tests": [null, null]
+        },
+        // The merge forgets index 2: the script must keep it.
+        "merge": { "groups": [
+            { "members": [0], "slug": "error-not-wrapped" },
+            { "members": [1, 1], "slug": "panics-on-empty-input" }
+        ] },
+        "confirm": {
+            "error-not-wrapped": "Confirmed",
+            "panics-on-empty-input": "Confirmed",
+            "a-typo-in-a-message": "Rejected"
+        }
+    }));
+    let calls = out["calls"].as_array().unwrap();
+    let phase = |p: &str| calls.iter().filter(|c| c["phase"] == p).collect::<Vec<_>>();
+    let reviews = phase("Review");
+    // Three angles, correctness once more, tests once more: five runs.
+    assert_eq!(reviews.len(), 5, "{calls:?}");
+    for c in reviews.iter().chain(phase("Confirm").iter()) {
+        assert_eq!(c["agentType"], "reviewer", "{c}");
+        assert!(
+            c["prompt"].as_str().unwrap().contains("/abs/pack.md"),
+            "{c}"
+        );
+    }
+    for c in &reviews {
+        let p = c["prompt"].as_str().unwrap();
+        assert!(
+            !p.contains("EVIDENCE") && !p.contains("panics"),
+            "not blind: {p}"
+        );
+    }
+    let confirms = phase("Confirm");
+    // One run per Medium-or-higher finding, one for the Lows.
+    assert_eq!(confirms.len(), 3, "{confirms:?}");
+    for c in &confirms {
+        let p = c["prompt"].as_str().unwrap();
+        assert!(
+            !p.contains("EVIDENCE") && !p.contains("confidence\":"),
+            "{p}"
+        );
+    }
+    let r = &out["result"];
+    let findings = r["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3, "a finding was dropped: {findings:?}");
+    let status = |slug: &str| {
+        findings
+            .iter()
+            .find(|f| f["slug"] == slug)
+            .unwrap_or_else(|| panic!("no {slug} in {findings:?}"))["status"]
+            .clone()
+    };
+    assert_eq!(status("a-typo-in-a-message"), "Rejected");
+    let tests = r["angles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["angle"] == "tests")
+        .unwrap();
+    assert_eq!(tests["verdict"], "UNRESOLVED");
+    assert!(r["unresolved"].to_string().contains("tests"), "{r}");
+    let back: Vec<&str> = r["sendBack"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(back, ["error-not-wrapped", "panics-on-empty-input"], "{r}");
+
+    // A later wave: the fixes go to every run, and a finding already confirmed
+    // keeps its slug and isn't confirmed again.
+    let out = run(serde_json::json!({
+        "args": {
+            "packs": ["/abs/pack.md"],
+            "sentBack": [{ "slug": "panics-on-empty-input", "claim": "it panics on empty input",
+                           "file": "src/a.rs", "line": 12, "fix": "check the length" }],
+            "confirmed": [{ "slug": "panics-on-empty-input", "file": "src/a.rs", "line": 12,
+                            "claim": "it panics on empty input" }]
+        },
+        "review": {
+            "conformance": [{ "verdict": "PASS", "findings": [] }],
+            "correctness": [{ "verdict": "REWORK", "findings": [
+                { "severity": "High", "kind": "finding", "file": "src/a.rs", "line": 12,
+                  "problem": "still panics on empty input", "fix": "check the length first" }
+            ] }],
+            "tests": [{ "verdict": "PASS", "findings": [] }]
+        },
+        "merge": { "groups": [
+            { "members": [0], "slug": "still-panics", "sameAs": "panics-on-empty-input" }
+        ] },
+        "confirm": {}
+    }));
+    let calls = out["calls"].as_array().unwrap();
+    assert!(calls.iter().all(|c| c["phase"] != "Confirm"), "{calls:?}");
+    for c in calls.iter().filter(|c| c["phase"] == "Review") {
+        assert!(
+            c["prompt"].as_str().unwrap().contains("fixesChecked"),
+            "{c}"
+        );
+    }
+    let r = &out["result"];
+    assert_eq!(r["findings"][0]["slug"], "panics-on-empty-input", "{r}");
+    assert_eq!(r["findings"][0]["status"], "Confirmed", "{r}");
+    assert_eq!(r["sendBack"][0]["slug"], "panics-on-empty-input", "{r}");
+
+    // Args sent as a JSON string, not an object, are read all the same.
+    let out = run(serde_json::json!({
+        "args": "{\"packs\": [\"/abs/pack.md\"]}",
+        "review": {
+            "conformance": [{ "verdict": "PASS", "findings": [] }],
+            "correctness": [{ "verdict": "PASS", "findings": [] }],
+            "tests": [{ "verdict": "PASS", "findings": [] }]
+        },
+        "confirm": {}
+    }));
+    assert_eq!(
+        out["result"]["angles"].as_array().map(Vec::len),
+        Some(3),
+        "{out}"
+    );
+
+    // Without packs it refuses to start.
+    let out = run(serde_json::json!({ "args": {}, "review": {}, "confirm": {} }));
+    assert!(
+        out["error"].as_str().unwrap_or("").contains("args.packs"),
+        "{out}"
+    );
+}
+
+fn which_node() -> Result<std::path::PathBuf, ()> {
+    let path = std::env::var_os("PATH").ok_or(())?;
+    for d in std::env::split_paths(&path) {
+        for name in ["node", "node.exe"] {
+            let p = d.join(name);
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    Err(())
+}
+
+/// Runs a workflow script the way Claude Code does — its body inside an async
+/// function, with `agent`, `parallel`, `phase`, `log` and `args` — answering
+/// each `agent()` call from the scenario, and prints the result and the calls.
+const HARNESS: &str = r#"
+import { readFileSync } from 'node:fs'
+const src = readFileSync(process.argv[2], 'utf8').replace('export const meta', 'const meta')
+const sc = JSON.parse(process.argv[3])
+const calls = []
+let current = ''
+const queues = {}
+const agent = async (prompt, opts = {}) => {
+  calls.push({ prompt, phase: opts.phase || current, agentType: opts.agentType || null, label: opts.label || '' })
+  if ((opts.phase || current) === 'Review') {
+    const angle = opts.label.split(' ')[0]
+    queues[angle] = queues[angle] || [...(sc.review[angle] || [])]
+    const next = queues[angle].shift()
+    if (next === undefined || next === null) throw new Error('the run died')
+    return next
+  }
+  if ((opts.phase || current) === 'Merge') return sc.merge || null
+  const verdicts = []
+  for (const [slug, status] of Object.entries(sc.confirm || {})) {
+    if (prompt.includes(`- ${slug}:`)) verdicts.push({ slug, status, confidence: 90, reason: 'read it' })
+  }
+  return { verdicts }
+}
+const parallel = (thunks) => Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)))
+const phase = (t) => { current = t }
+const log = () => {}
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+const body = new AsyncFunction('agent', 'parallel', 'phase', 'log', 'args', src)
+try {
+  const result = await body(agent, parallel, phase, log, sc.args)
+  console.log(JSON.stringify({ result, calls }))
+} catch (e) {
+  console.log(JSON.stringify({ error: String(e && e.message), calls }))
+}
+"#;
+
+/// Claude Code's `/code-review`, its Code Review on pull requests and the team
+/// read REVIEW.md from the default branch: ocgen starts it with the standard the
+/// reviewer applies, once, in the project's language, and never overwrites it.
+#[test]
+fn review_md_starts_with_the_reviewers_standard_and_stays_yours() {
+    let dir = scaffold(&claude("English"));
+    let md = read(dir.path(), "REVIEW.md");
+    assert!(md.starts_with("# Review instructions\n"), "{md}");
+    for line in [
+        "**Conformance.**",
+        "**Correctness.**",
+        "**Tests.**",
+        "**Accidents.**",
+        "At most five nits.",
+    ] {
+        assert!(md.contains(line), "missing {line:?} in:\n{md}");
+    }
+    let uk = read(scaffold(&claude("Ukrainian")).path(), "REVIEW.md");
+    assert!(uk.starts_with("# Інструкції для ревʼю\n"), "{uk}");
+    for letter in ['ы', 'э', 'ъ', 'ё'] {
+        assert!(
+            !uk.contains(letter),
+            "a Russian letter {letter:?} in:\n{uk}"
+        );
+    }
+    // Yours once written: a project with its own keeps it.
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("REVIEW.md"), "# Ours\n").unwrap();
+    claude("English").scaffold(dir.path(), false).unwrap();
+    assert_eq!(read(dir.path(), "REVIEW.md"), "# Ours\n");
+    // No reviewer: no starter.
+    let dir = scaffold(&claude_with("English", &without_reviewer()));
+    assert!(!dir.path().join("REVIEW.md").exists());
+}
