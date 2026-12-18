@@ -1,0 +1,225 @@
+# What ocgen uses of Claude Code, in one place.
+#
+# The watcher (watch.py, run daily by .github/workflows/claude-code-watch.yml)
+# reads Claude Code's changelog and hooks reference and reports what touches
+# anything named here. Keep it true: `watch.py drift` (run with the tests)
+# fails when the hook events below and the ones src/render.rs registers differ.
+
+[claude_code]
+# The newest Claude Code this file was checked against. The watcher reports
+# releases after it. Raise it in the change that handles a watch issue (closing
+# the issue moves the baseline too).
+reviewed = "2.1.352"
+
+[hooks]
+# Events ocgen registers a hook for (`hook_table` in src/render.rs).
+events = [
+  "SessionStart",
+  "UserPromptSubmit",
+  "PreSkillShellCommand",
+  "PreToolUse",
+  "PostToolUse",
+  "Notification",
+  "SubagentStart",
+  "SubagentStop",
+  "TaskCreated",
+  "TaskCompleted",
+  "Stop",
+  "StopFailure",
+  "TeammateIdle",
+  "ConfigChange",
+  "CwdChanged",
+  "FileChanged",
+  "SessionEnd",
+]
+
+# Events Claude Code documents that ocgen has no hook for: seen, and left
+# alone. An event in neither list is new upstream, and the watcher reports it.
+unused_events = [
+  "Setup",
+  "UserPromptExpansion",
+  "PermissionRequest",
+  "PermissionDenied",
+  "PostToolUseFailure",
+  "PostToolBatch",
+  "MessageDisplay",
+  "Interrupt",
+  "InstructionsLoaded",
+  "DirectoryAdded",
+  "WorktreeCreate",
+  "WorktreeRemove",
+  "PreCompact",
+  "PostCompact",
+  "PreModelSwitch",
+  "PostModelSwitch",
+  "Elicitation",
+  "ElicitationResult",
+]
+
+# Names distinctive enough that a changelog entry naming one is worth reading,
+# whatever else it says. A name is matched whole and case-sensitively.
+[identifiers]
+# Fields ocgen's hooks read from the event Claude Code sends (src/hooks.rs).
+hook_input = [
+  "hook_event_name",
+  "session_id",
+  "transcript_path",
+  "agent_id",
+  "agent_type",
+  "agent_transcript_path",
+  "tool_name",
+  "tool_input",
+  "teammate_name",
+  "team_name",
+  "task_description",
+  "last_assistant_message",
+]
+# Keys of a hook's entry in settings.json, and of the whole hooks table.
+hook_config = [
+  "matcher",
+  "onFailure",
+  "statusMessage",
+  "disableAllHooks",
+  "allowManagedHooksOnly",
+]
+# What ocgen's hooks answer with.
+hook_output = [
+  "hookSpecificOutput",
+  "hookEventName",
+  "additionalContext",
+  "permissionDecision",
+  "permissionDecisionReason",
+  "updatedInput",
+  "watchPaths",
+  "systemMessage",
+  "stopReason",
+]
+# Top-level settings.json keys ocgen writes, and the sandbox keys under them.
+settings = [
+  "teammateMode",
+  "outputStyle",
+  "enabledMcpjsonServers",
+  "allowUnsandboxedCommands",
+  "allowedDomains",
+  "denyWrite",
+  "attribution",
+]
+# Frontmatter ocgen writes for agents, skills, commands and output styles.
+frontmatter = [
+  "permissionMode",
+  "maxTurns",
+  "disallowedTools",
+  "mcpServers",
+  "when_to_use",
+  "argument-hint",
+  "allowed-tools",
+  "disallowed-tools",
+  "disable-model-invocation",
+  "user-invocable",
+  "keep-coding-instructions",
+]
+env = [
+  "CLAUDE_PROJECT_DIR",
+  "CLAUDE_SKILL_DIR",
+  "CLAUDE_PLUGIN_ROOT",
+  "CLAUDE_SESSION_ID",
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_GIT_BASH_PATH",
+  "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+]
+cli = [
+  "--worktree",
+  "claude plugin validate",
+  "claude plugin marketplace",
+  "claude plugin install",
+  "claude mcp add",
+  "claude --version",
+  "/skill-doctor",
+  "/code-review",
+]
+
+# Entries about products ocgen doesn't generate for. One that names something
+# from [identifiers] is kept all the same, unless its prefix is listed here.
+[skip]
+prefixes = [
+  "[VSCode]",
+  "[Claude Code on the web]",
+  "[Claude Tag]",
+  "[Cloud sessions]",
+  "Cloud sessions:",
+  "[Remote Control]",
+  "Remote Control:",
+  "Self-hosted runner:",
+  "Gateway:",
+  "Mods:",
+]
+patterns = ['\bmods?\b', '\bself-hosted runners?\b', '\bClaude Desktop\b', '\bClaude in Chrome\b']
+
+# The parts of Claude Code ocgen generates for or reads from. `patterns` are
+# regular expressions, matched without regard to case.
+#
+# What the report leads with, and what opens an issue: anything removed,
+# deprecated, renamed or marked breaking in an area; an addition or change that
+# names something from [identifiers]; an addition or change in an area marked
+# `lead`. Additions and changes in the other areas are folded below those, and
+# fixes are counted.
+[[area]]
+id = "hooks"
+title = "Hooks"
+lead = true
+patterns = ['\bhooks?\b']
+
+[[area]]
+id = "agents"
+title = "Subagents and agent teams"
+patterns = ['\bsubagents?\b', '\bagent teams?\b', '\bteammates?\b', '\.claude/agents\b', '--agents?\b']
+
+[[area]]
+id = "skills"
+title = "Skills and slash commands"
+patterns = ['\bskills?\b', '\bslash commands?\b', '\bcustom commands?\b', '\.claude/(skills|commands)\b', '\bfrontmatter\b']
+
+[[area]]
+id = "plugins"
+title = "Plugins and marketplaces"
+patterns = ['\bplugins?\b', '\bmarketplaces?\b']
+
+[[area]]
+id = "settings"
+title = "Settings, permissions and sandbox"
+patterns = ['\bsettings\.json\b', '\bsettings files?\b', '\bmanaged settings?\b', '\bpermission (rules?|modes?)\b', '\b(allow|ask|deny) rules?\b', '\bsandbox\w*']
+
+[[area]]
+id = "review"
+title = "Code review and REVIEW.md"
+patterns = ['\bREVIEW\.md\b', '\bClaude Code Review\b', '^\[Code Review\]', '\bultrareview\b']
+
+[[area]]
+id = "workflows"
+title = "Workflows"
+patterns = ['\bworkflows?\b']
+
+[[area]]
+id = "worktrees"
+title = "Worktrees"
+patterns = ['\bworktrees?\b']
+
+[[area]]
+id = "memory"
+title = "CLAUDE.md, rules and memory"
+patterns = ['\bCLAUDE\.md\b', '\.claude/rules\b', '\bauto memory\b', '\bagent memory\b']
+
+[[area]]
+id = "mcp"
+title = "Project MCP servers"
+patterns = ['\.mcp\.json\b', '\bclaude mcp\b']
+
+[[area]]
+id = "ui"
+title = "Status line and output styles"
+patterns = ['\bstatus ?line\b', '\boutput styles?\b']
+
+[[area]]
+id = "cli"
+title = "CLI and headless runs"
+patterns = ['\bclaude -p\b', '--print\b', '\bheadless\b', '\bclaude doctor\b']
