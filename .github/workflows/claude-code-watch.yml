@@ -68,7 +68,8 @@ jobs:
     outputs:
       issue: ${{ steps.issue.outputs.number }}
       changed: ${{ steps.issue.outputs.changed }}
-      floor: ${{ steps.baseline.outputs.floor }}
+      # The issue's body, so the triage reads what the issue holds.
+      report: ${{ steps.report.outputs.report }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,6 +102,12 @@ jobs:
           cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/report.json"
           echo "has_findings=$(jq -r .has_findings "$RUNNER_TEMP/report.json")" >> "$GITHUB_OUTPUT"
+          delimiter="report_$(openssl rand -hex 16)"
+          {
+            echo "report<<$delimiter"
+            cat "$RUNNER_TEMP/report.md"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
       - name: Open or rewrite the watch issue
         id: issue
         if: steps.report.outputs.has_findings == 'true' && !inputs.dry_run
@@ -152,16 +159,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The report again
+      # The report the issue holds, not one built again: the changelog can
+      # move between the two jobs, and the comment answers the issue.
+      - name: The issue's report
         env:
-          FLOOR: ${{ needs.watch.outputs.floor }}
-        run: |
-          curl -fsSL --retry 3 --max-time 60 -o "$RUNNER_TEMP/CHANGELOG.md" "$CHANGELOG_URL"
-          curl -fsSL --retry 3 --max-time 60 -o "$RUNNER_TEMP/hooks.md" "$HOOKS_URL" \
-            || : > "$RUNNER_TEMP/hooks.md"
-          python3 tools/claude-code-watch/watch.py report \
-            --changelog "$RUNNER_TEMP/CHANGELOG.md" --hooks-doc "$RUNNER_TEMP/hooks.md" \
-            ${FLOOR:+--floor "$FLOOR"} --out "$RUNNER_TEMP/report.md"
+          REPORT: ${{ needs.watch.outputs.report }}
+        run: printf '%s\n' "$REPORT" > "$RUNNER_TEMP/report.md"
       - name: Install Claude Code
         run: |
           curl -fsSL https://claude.ai/install.sh | bash
@@ -184,8 +187,12 @@ jobs:
           } > "$RUNNER_TEMP/prompt.md"
           # Read-only tools, and nothing from MCP: the report is Anthropic's
           # text, not ours, and this session must not be able to act on it.
+          # Its reads stay in the checkout (Read, Glob and Grep refuse any
+          # other path): the key is in this process's environment, and what
+          # it writes is posted in a public issue (defuse redacts a key too).
           claude -p "Follow the instructions in the text on standard input." \
             --tools "Read,Glob,Grep" --disallowedTools "mcp__*" \
+            --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}' \
             --max-turns 60 --max-budget-usd 3 --no-session-persistence \
             --output-format text ${MODEL:+--model "$MODEL"} \
             < "$RUNNER_TEMP/prompt.md" > "$RUNNER_TEMP/triage.md"
@@ -212,5 +219,5 @@ jobs:
           NOTE: ${{ needs.triage.outputs.note }}
         run: |
           printf '%s\n\n%s\n' "$NOTE" \
-            "_Written by Claude Code from the report above and ocgen's source, which it could read and not change. Check it before acting on it._" \
+            "_An automated triage of the report above, from ocgen's source, which it could read and not change. Check it before acting on it._" \
             | gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file -

@@ -310,3 +310,48 @@ class SurfaceFile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Secrets(unittest.TestCase):
+    """What the triage writes is posted in a public issue: a key it read never is."""
+
+    def test_keys_and_tokens_are_redacted(self):
+        key = "sk-ant-api03-" + "a1B2_c3-" * 6
+        pat = "github_pat_11ABCDEFG0" + "b" * 60
+        text = f"key {key}, token ghp_{'c' * 36}, fine-grained {pat}."
+        out = watch.defuse(text)
+        for secret in (key, "ghp_" + "c" * 36, pat):
+            self.assertNotIn(secret, out)
+        self.assertEqual(out.count("[redacted]"), 3, out)
+        self.assertTrue(out.startswith("key [redacted], token [redacted]"), out)
+
+    def test_ordinary_words_stay(self):
+        text = "The sk-ant prefix and ghp_ tokens are named, not quoted."
+        self.assertEqual(watch.defuse(text), text)
+
+
+class Workflow(unittest.TestCase):
+    """The triage job as the workflow runs it."""
+
+    text = (watch.REPO_ROOT / ".github" / "workflows" / "claude-code-watch.yml").read_text(
+        encoding="utf-8"
+    )
+
+    def triage(self) -> str:
+        start = self.text.index("  triage:")
+        return self.text[start : self.text.index("  comment:", start)]
+
+    def test_it_reads_only_the_checkout(self):
+        job = self.triage()
+        self.assertIn('--tools "Read,Glob,Grep"', job)
+        self.assertIn('"blockReadsOutsideWorkingDirectories":true', job)
+
+    def test_it_triages_the_report_the_issue_holds(self):
+        job = self.triage()
+        self.assertNotIn("CHANGELOG_URL", job, "fetched again, the report could differ from the issue's")
+        self.assertIn("needs.watch.outputs.report", job)
+
+    def test_the_comment_credits_no_one(self):
+        comment = self.text[self.text.index("  comment:") :]
+        self.assertNotIn("Written by", comment)
+        self.assertNotIn("Claude", comment)

@@ -217,9 +217,19 @@ def check_docs(text: str | None, surface: Surface) -> DocCheck:
     )
 
 
+# An Anthropic API key and GitHub's tokens, as they are written. The triage's
+# note is posted in a public issue, and its session runs with a key in its
+# environment: one it quotes by mistake is never posted.
+SECRET = re.compile(
+    r"\b(?:sk-ant-[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"
+)
+
+
 def defuse(text: str) -> str:
     """The entry as an issue can carry it: no @mention that notifies someone,
-    and no `#123` or `owner/repo#123` that links this issue from another."""
+    no `#123` or `owner/repo#123` that links this issue from another, and no
+    key or token."""
+    text = SECRET.sub("[redacted]", text)
     text = re.sub(r"@(?=\w)", "@\u200b", text)
     return re.sub(r"#(?=\d)", "#\u200b", text)
 
