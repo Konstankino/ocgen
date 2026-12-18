@@ -1201,6 +1201,18 @@ fn config_audit_blocks_changes_that_weaken_a_gate() {
                 pre.retain(|g| !g.to_string().contains("team-approval-gate"));
             }),
         ),
+        // The gate on a skill's own shell lines counts too: the same command
+        // under PreToolUse alone is a weaker gate.
+        (
+            proj,
+            s,
+            edit(&|v| {
+                v["hooks"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("PreSkillShellCommand");
+            }),
+        ),
         (
             proj,
             s,

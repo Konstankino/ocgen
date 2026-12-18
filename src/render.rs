@@ -3159,6 +3159,33 @@ impl Project {
                 arr.push(json!({ "hooks": [ gate ] }));
             }
         }
+        // A skill's injected `!` lines run while it loads, where no PreToolUse
+        // hook sees them. Claude Code 2.1.332+ calls PreSkillShellCommand for
+        // each, with the command in the same `tool_input.command`, so the same
+        // two gates judge them (their JSON keeps `hookEventName: "PreToolUse"`,
+        // as the docs allow for one script on both events). Older Claude Code
+        // ignores the event, warning once per session; `ocgen verify` says so.
+        let mut skill_gates = Vec::new();
+        if self.claude.team.enabled && self.claude.team.approval_gate {
+            skill_gates.push(safety_gate(command_hook(hook_cmd(
+                prefix,
+                dir,
+                "team-approval-gate.sh",
+            ))));
+        }
+        if self.claude.workflow.workstreams {
+            skill_gates.push(safety_gate(command_hook(hook_cmd(
+                prefix,
+                dir,
+                "workstreams-merge-gate.sh",
+            ))));
+        }
+        if !skill_gates.is_empty() {
+            hooks.insert(
+                "PreSkillShellCommand".into(),
+                json!([ { "matcher": "Bash|PowerShell", "hooks": skill_gates } ]),
+            );
+        }
         // Per-worker confidence gate: SubagentStart records the tree a subagent
         // starts from; SubagentStop blocks one that changed it but isn't confident
         // enough. Independent of teams — it pairs with worktree isolation for

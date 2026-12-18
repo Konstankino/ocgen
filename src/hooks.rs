@@ -23,7 +23,7 @@ use serde_json::Value;
 /// embedded in the ocgen that generated the project (hook scripts can't be
 /// overridden from the template dir), so they implement the same protocol —
 /// unless someone edits the project's copies by hand.
-pub const PROTOCOL: &str = "ocgen-hooks 30";
+pub const PROTOCOL: &str = "ocgen-hooks 31";
 
 /// How long Claude Code lets a gate that runs the project check (SubagentStop,
 /// TaskCompleted) take, in seconds: its hook `timeout`. Claude Code treats a
@@ -3366,7 +3366,10 @@ impl<'a> Hook<'a> {
             if set.iter().any(|v| v != "1") || (ours && set.is_empty()) {
                 return Some("turns off the approval gate");
             }
-            if ours && !text.contains("team-approval-gate") {
+            // On PreToolUse and on PreSkillShellCommand (a skill's own shell
+            // lines): each entry names the script once, so one entry left is
+            // a weaker gate too.
+            if ours && text.matches("team-approval-gate.sh").count() < 2 {
                 return Some("removes the approval gate hook");
             }
         }

@@ -749,6 +749,104 @@ fn workstreams_merge_gate_halts_after_its_budget() {
     );
 }
 
+/// A skill's injected `` !`…` `` line, as Claude Code (2.1.332+) hands it to a
+/// PreSkillShellCommand hook while the skill loads: the command sits in the
+/// same `tool_input.command` a PreToolUse payload has.
+fn skill_line(
+    hook: &'static str,
+    env: &'static [(&'static str, &'static str)],
+    setup: fn(&Path),
+    command: &str,
+    session: &str,
+) -> Step {
+    let payload = serde_json::json!({
+        "session_id": session, "hook_event_name": "PreSkillShellCommand",
+        "tool_name": "Bash", "tool_input": { "command": command },
+        "tool_use_id": "skill-line-1", "command_name": "ship",
+        "command_source": "projectSettings", "invoked_by": "user"
+    })
+    .to_string();
+    Step {
+        hook,
+        env,
+        setup,
+        payload: Box::leak(payload.into_boxed_str()),
+    }
+}
+
+/// No PreToolUse hook sees a skill's injected lines, so the approval and merge
+/// gates also run on PreSkillShellCommand: alike in both implementations, with
+/// and without jq, the loop guard's budget included.
+#[test]
+fn skill_shell_lines_meet_the_same_gates() {
+    for (env, ws_env) in [(GATE, WS), (GATE_NO_JQ, WS_NO_JQ)] {
+        check(
+            "approval on skill lines",
+            &[
+                skill_line("team-approval-gate", env, none, "git status", "s"),
+                skill_line("team-approval-gate", env, none, "git push origin main", "a"),
+                skill_line("team-approval-gate", env, none, "ocgen approve", "b"),
+                skill_line("team-approval-gate", env, none, "terraform apply", "h"),
+                skill_line("team-approval-gate", env, none, "terraform apply", "h"),
+                skill_line("team-approval-gate", env, none, "terraform apply", "h"),
+                skill_line(
+                    "team-approval-gate",
+                    env,
+                    unlock,
+                    "git push origin main",
+                    "c",
+                ),
+            ],
+        );
+        check(
+            "merge gate on skill lines",
+            &[
+                skill_line(
+                    "workstreams-merge-gate",
+                    ws_env,
+                    open_board,
+                    "git status",
+                    "s",
+                ),
+                skill_line(
+                    "workstreams-merge-gate",
+                    ws_env,
+                    none,
+                    "git merge refs/heads/worktree-b",
+                    "s",
+                ),
+                skill_line(
+                    "workstreams-merge-gate",
+                    ws_env,
+                    none,
+                    "git merge refs/heads/worktree-a",
+                    "s",
+                ),
+            ],
+        );
+    }
+    // Beyond parity: the verdicts themselves.
+    let dir = project();
+    let d = ocgen::paths::for_shell(dir.path());
+    let home = format!("{d}/.home");
+    let env: HashMap<String, String> = [
+        ("TEAM_APPROVAL_GATE", "1"),
+        ("CLAUDE_PROJECT_DIR", d.as_str()),
+        ("HOME", home.as_str()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let run = |c: &str| {
+        let s = skill_line("team-approval-gate", GATE, none, c, "v");
+        ocgen::hooks::run(s.hook, s.payload, &env)
+    };
+    let push = run("git push origin main");
+    assert_eq!(push.code, 2, "{push:?}");
+    assert!(push.stderr.contains("execution-approval gate"), "{push:?}");
+    assert_eq!(run("git status").code, 0);
+}
+
 #[test]
 fn the_merge_gate_script_and_the_binary_share_one_pattern() {
     let script = ocgen::templates::load("claude/hooks/workstreams-merge-gate.sh").unwrap();
@@ -1419,7 +1517,7 @@ fn inquire_notes_renders_the_view_and_the_script_is_a_no_op() {
     assert_eq!(o.code, 0);
     assert!(o.stderr.starts_with("inquire-notes:"), "{o:?}");
     assert!(ocgen::hooks::NAMES.contains(&"inquire-notes"));
-    assert_eq!(ocgen::hooks::PROTOCOL, "ocgen-hooks 30");
+    assert_eq!(ocgen::hooks::PROTOCOL, "ocgen-hooks 31");
 }
 
 // ---------------------------------------------------------- intent-draft --

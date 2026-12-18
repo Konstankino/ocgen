@@ -2446,7 +2446,7 @@ and inside the ocgen binary (`ocgen hook <name>`). The generated hook command us
 binary when a compatible ocgen is installed, and the script otherwise:
 
 ```sh
-if [ "$(ocgen hook --check 2>/dev/null)" = "ocgen-hooks 30" ]; then ocgen hook team-approval-gate; else sh ".../team-approval-gate.sh"; fi
+if [ "$(ocgen hook --check 2>/dev/null)" = "ocgen-hooks 31" ]; then ocgen hook team-approval-gate; else sh ".../team-approval-gate.sh"; fi
 ```
 
 - **The binary gives you** real JSON parsing instead of `grep`, and hooks that work on
@@ -2491,8 +2491,8 @@ own block does:
 
 | Gate | Event | When it can't run |
 |---|---|---|
-| approval gate | `PreToolUse`, every tool | the tool call is blocked |
-| workstreams merge gate | `PreToolUse`, every tool | the tool call is blocked |
+| approval gate | `PreToolUse`, every tool; `PreSkillShellCommand` | the tool call, or the skill's line, is blocked |
+| workstreams merge gate | `PreToolUse`, every tool; `PreSkillShellCommand` | the tool call, or the skill's line, is blocked |
 | WebFetch guard | `PreToolUse`, WebFetch | the fetch is blocked |
 | `shell-sandbox` (native Windows) | `PreToolUse`, Bash and PowerShell | the command is blocked |
 | config audit | `ConfigChange` | Claude Code keeps the settings it loaded |
@@ -2511,6 +2511,20 @@ own block does:
 - **An older Claude Code** ignores the key and runs the hook as before, so there a gate that
   fails lets the action through; `ocgen verify` warns. Projects made before this get the key from
   `ocgen doctor`.
+
+**A skill's own shell lines.** A skill can run shell commands while it loads: `` !`git push` ``,
+or a ` ```! ` block. No `PreToolUse` hook sees those, so a push in a skill you wrote, or in a
+plugin's, would pass the approval gate. Claude Code 2.1.332 and later call `PreSkillShellCommand`
+before each such line, with the command where `PreToolUse` has it, so the approval gate and the
+merge gate run there too (matcher `Bash|PowerShell`, fail-closed). A blocked line doesn't run;
+the skill still loads, and Claude reads `[not run: blocked by hook: …]` in place of its output.
+After the loop guard's budget the skill fails to start (`Operation stopped by hook`).
+- **Older Claude Code** runs such lines without asking any hook, and v2.1.331 or older opens each
+  terminal session with a warning, `Unknown hook event "PreSkillShellCommand" was ignored`.
+  `ocgen verify` says so ("skill lines gated"), and also when a project made before this lacks
+  the entry (`ocgen doctor` adds it). `claude plugin validate` on 2.1.331 or older passes a
+  plugin with it, with a warning that the event is unknown.
+- ocgen's own workflow skills have no such lines; this covers the skills you add and plugins'.
 
 #### The execution-approval line
 
@@ -2862,7 +2876,7 @@ for a plugin; `--team` is off by default. (The `--base-url` flag is OpenCode-onl
 |---|---|
 | `ocgen landscape [dir]` (alias `horizon`) | Read-only overview: agents (alias/tools/colour), skills, workflow/output/team setup, delegation topology, and a **Checks** section. |
 | `ocgen doctor [dir] [--dry-run] [--yes]` | Repair the project and rewrite files (invalid models, colours, empty roles, bad enum values, older state files). Shows a per-file plan with diffs, flags hand edits, offers to keep hand-added permission rules and MCP servers, removes files ocgen no longer generates, asks first, and backs up to `.ocgen-backup/`. |
-| `ocgen verify [dir] [--no-claude]` | Check the project works: up to date, settings valid, no local/user/managed setting turns hooks off or weakens a gate, hooks run (in bash; Git Bash present on Windows), the safety gates block when they fail to run (on Claude Code 2.1.295+), every gate is ocgen's own and the approval gate blocks, http:// WebFetch is blocked, a no-op `cd` is dropped, `/inquire` ledgers get their HTML view, `note` opens them, `draft` opens the `/intent` issue draft and `adr` its intent files, a `/brief` brief's write is remembered and `brief` is answered (the `/brief hook` and `/brief word` probes), `/recap`'s GitHub request gets an answer, pending intents and drafts name the current approvers, the sandbox is on behind the gate, the hooks' sandbox works here, the pre-push hook blocks Claude and lets you through, scripts use LF, the statusline renders, ocgen on PATH is current, Claude Code validation passes. Runs only what ocgen generates. Exits 1 on failure. |
+| `ocgen verify [dir] [--no-claude]` | Check the project works: up to date, settings valid, no local/user/managed setting turns hooks off or weakens a gate, hooks run (in bash; Git Bash present on Windows), the safety gates block when they fail to run (on Claude Code 2.1.295+), a skill's own shell lines meet the gates (on Claude Code 2.1.332+), every gate is ocgen's own and the approval gate blocks, http:// WebFetch is blocked, a no-op `cd` is dropped, `/inquire` ledgers get their HTML view, `note` opens them, `draft` opens the `/intent` issue draft and `adr` its intent files, a `/brief` brief's write is remembered and `brief` is answered (the `/brief hook` and `/brief word` probes), `/recap`'s GitHub request gets an answer, pending intents and drafts name the current approvers, the sandbox is on behind the gate, the hooks' sandbox works here, the pre-push hook blocks Claude and lets you through, scripts use LF, the statusline renders, ocgen on PATH is current, Claude Code validation passes. Runs only what ocgen generates. Exits 1 on failure. |
 | `ocgen approve [dir] [--minutes N] [--status] [--revoke]` | You approve high-impact actions for 1–1440 minutes (default 30). Refuses to run under Claude Code or without a terminal. |
 | `ocgen verify [dir] --run-check` | Also run the project's committed check command, as you and unsandboxed (only on a repository you trust). |
 | `ocgen notes open [topic]` | Show an `/inquire` ledger's HTML page: refresh the tab that shows it, or open one ([details](#the-visual-ledger)); `ocgen notes open workstreams` does the same for the `/workstreams` board's page. |

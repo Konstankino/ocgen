@@ -1581,6 +1581,57 @@ fn team_confidence_zero_disables_gate() {
     assert!(dir.path().join(".claude/skills/team/SKILL.md").is_file());
 }
 
+/// A skill's injected `` !`…` `` lines run while it loads, where no PreToolUse
+/// hook sees them: Claude Code 2.1.332+ calls PreSkillShellCommand for each, so
+/// the approval and merge gates run there too, with the matcher the docs give
+/// and failing closed like on PreToolUse.
+#[test]
+fn skill_shell_lines_get_the_gates() {
+    let settings = |approval: bool, workstreams: bool| {
+        let mut p = claude_default("skl");
+        p.claude.team.enabled = approval;
+        p.claude.team.approval_gate = approval;
+        p.claude.workflow.workstreams = workstreams;
+        let dir = tempdir().unwrap();
+        p.scaffold(dir.path(), false).unwrap();
+        serde_json::from_str::<serde_json::Value>(&read(dir.path(), ".claude/settings.json"))
+            .unwrap()
+    };
+    let gates = |s: &serde_json::Value| -> Vec<String> {
+        let groups = s["hooks"]["PreSkillShellCommand"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut names = Vec::new();
+        for g in &groups {
+            assert_eq!(g["matcher"], "Bash|PowerShell", "{g}");
+            for h in g["hooks"].as_array().unwrap() {
+                assert_eq!(h["onFailure"], "block", "{h}");
+                assert_eq!(h["shell"], "bash", "{h}");
+                let cmd = h["command"].as_str().unwrap();
+                for gate in ["team-approval-gate", "workstreams-merge-gate"] {
+                    if cmd.contains(&format!("{gate}.sh")) {
+                        assert!(cmd.contains(&format!("ocgen hook {gate}")), "{cmd}");
+                        names.push(gate.to_string());
+                    }
+                }
+            }
+        }
+        names
+    };
+    assert_eq!(
+        gates(&settings(true, true)),
+        ["team-approval-gate", "workstreams-merge-gate"]
+    );
+    assert_eq!(gates(&settings(true, false)), ["team-approval-gate"]);
+    assert_eq!(gates(&settings(false, true)), ["workstreams-merge-gate"]);
+    let none = settings(false, false);
+    assert!(
+        none["hooks"].get("PreSkillShellCommand").is_none(),
+        "{none}"
+    );
+}
+
 #[test]
 fn approval_gate_emits_even_without_hook_stubs() {
     // The safety line must never be silently off: approval_gate emits its
@@ -5261,10 +5312,62 @@ fn safety_gates_block_the_action_when_they_fail() {
             }
         }
         gates.sort_unstable();
+        // Every safety gate once, and the two command gates once more, on a
+        // skill's own shell lines (PreSkillShellCommand).
         let mut want = ocgen::hooks::FAIL_CLOSED.to_vec();
+        want.extend(["team-approval-gate", "workstreams-merge-gate"]);
         want.sort_unstable();
-        assert_eq!(gates, want, "every safety gate, once");
+        assert_eq!(
+            gates, want,
+            "every safety gate, once, and the command gates on skill lines"
+        );
     }
+}
+
+/// A skill's injected `!` lines meet the gates only through
+/// PreSkillShellCommand, which Claude Code knows from 2.1.332: `ocgen verify`
+/// says when the gates miss them, here or in a project made before.
+#[test]
+fn verify_says_whether_skill_lines_meet_the_gates() {
+    use ocgen::verify::{skill_lines_gated, Status, SKILL_LINES_SINCE};
+    let cmd = |gate: &str| {
+        format!("if [ \"$(ocgen hook --check 2>/dev/null)\" = \"ocgen-hooks 30\" ]; then ocgen hook {gate}; else sh \".claude/hooks/{gate}.sh\"; fi")
+    };
+    let hook = |gate: &str| serde_json::json!({ "type": "command", "command": cmd(gate), "shell": "bash", "onFailure": "block" });
+    let pre = serde_json::json!([ { "hooks": [ hook("team-approval-gate") ] } ]);
+    let both = serde_json::json!({ "hooks": {
+        "PreToolUse": pre,
+        "PreSkillShellCommand": [ { "matcher": "Bash|PowerShell", "hooks": [ hook("team-approval-gate") ] } ]
+    } });
+    let stale = serde_json::json!({ "hooks": { "PreToolUse": pre } });
+    assert_eq!(SKILL_LINES_SINCE, (2, 1, 332));
+
+    let c = skill_lines_gated(&both, Some((2, 1, 340)));
+    assert_eq!(c.status, Status::Pass, "{}", c.detail);
+    let c = skill_lines_gated(&both, None);
+    assert_eq!(c.status, Status::Pass, "{}", c.detail);
+    assert!(c.detail.contains("2.1.332"), "{}", c.detail);
+    // Older Claude Code runs the lines unchecked and warns about the event.
+    let c = skill_lines_gated(&both, Some((2, 1, 317)));
+    assert_eq!(c.status, Status::Warn, "{}", c.detail);
+    assert!(
+        c.detail.contains("2.1.317") && c.detail.contains("2.1.332"),
+        "{}",
+        c.detail
+    );
+    // A project made before ocgen gated the lines.
+    let c = skill_lines_gated(&stale, Some((2, 1, 340)));
+    assert_eq!(c.status, Status::Warn, "{}", c.detail);
+    assert!(
+        c.detail.contains("team-approval-gate") && c.detail.contains("ocgen doctor"),
+        "{}",
+        c.detail
+    );
+    // No gate on PreToolUse: nothing to carry over.
+    let other = serde_json::json!({ "hooks": { "Stop": [ { "hooks": [
+        { "type": "command", "command": cmd("escalations-report"), "shell": "bash" }
+    ] } ] } });
+    assert_eq!(skill_lines_gated(&other, None).status, Status::Skip);
 }
 
 #[test]
@@ -6893,7 +6996,7 @@ fn inquire_registers_the_notes_hook() {
     assert_eq!(notes["matcher"], "Write|Edit|MultiEdit");
     let cmd = notes["hooks"][0]["command"].as_str().unwrap();
     assert!(
-        cmd.contains("ocgen hook inquire-notes") && cmd.contains("ocgen-hooks 30"),
+        cmd.contains("ocgen hook inquire-notes") && cmd.contains("ocgen-hooks 31"),
         "{cmd}"
     );
     assert_eq!(notes["hooks"][0]["shell"], "bash");
