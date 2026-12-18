@@ -1438,6 +1438,7 @@ fn claude_team_enabled_without_hook_stubs() {
     p.claude.workflow.brief = false; // nor is the notes hook that opens a brief's page
     p.claude.workflow.chapter = false; // nor is the hook that saves a worktree's notes
     p.claude.workflow.proposal = false; // nor is that hook for its folders
+    p.claude.powerups.hooks = false; // nor is the note on a subagent's model
 
     let dir = tempdir().unwrap();
     p.scaffold(dir.path(), false).unwrap();
@@ -7202,4 +7203,50 @@ fn verify_reports_the_notes_view() {
     assert_eq!(status_of(&checks, "notes view"), Status::Skip);
     // One language and no reading copies: nothing to keep in step.
     assert_eq!(status_of(&checks, "language versions"), Status::Skip);
+}
+
+/// A Claude project with subagents gets the note on a subagent's model after
+/// each Agent call; the plugin's copy names its plugin, so it compares only the
+/// plugin's own agents.
+#[test]
+fn agent_calls_get_the_model_note() {
+    let dir = tempdir().unwrap();
+    let mut p = claude_default("am");
+    p.claude.output = Output {
+        project: true,
+        plugin: true,
+    };
+    p.scaffold(dir.path(), false).unwrap();
+    let find = |table: &serde_json::Value| -> String {
+        table["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| g["matcher"] == "Agent|Task")
+            .flat_map(|g| g["hooks"].as_array().unwrap().clone())
+            .filter_map(|h| h["command"].as_str().map(String::from))
+            .find(|c| c.contains("agent-model"))
+            .expect("an agent-model hook")
+    };
+    let project = find(&settings_of(dir.path()));
+    assert!(
+        project.contains("ocgen hook agent-model") && !project.contains("OCGEN_AGENT_PLUGIN"),
+        "{project}"
+    );
+    assert!(dir.path().join(".claude/hooks/agent-model.sh").is_file());
+    let plugin: serde_json::Value =
+        serde_json::from_str(&read(dir.path(), "plugin/am/hooks/hooks.json")).unwrap();
+    let cmd = find(&plugin);
+    assert!(
+        cmd.contains("OCGEN_AGENT_PLUGIN='am' ocgen hook agent-model"),
+        "{cmd}"
+    );
+
+    // No subagents: nothing to compare.
+    let dir = tempdir().unwrap();
+    let mut p = claude_default("none");
+    p.agents.retain(|a| a.mode != "subagent");
+    p.scaffold(dir.path(), false).unwrap();
+    assert!(!settings_of(dir.path()).to_string().contains("agent-model"));
+    assert!(!dir.path().join(".claude/hooks/agent-model.sh").exists());
 }

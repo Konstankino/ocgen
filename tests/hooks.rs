@@ -2275,3 +2275,146 @@ fn the_check_budget_stops_short_of_the_gate_timeout() {
         );
     }
 }
+
+// ------------------------------------------------------------ agent-model --
+
+/// What the lead's `Agent` call hands the PostToolUse hook: the subagent type,
+/// the model the call asks for (if any), and the model the launch got
+/// (`resolvedModel` in the tool's result).
+fn launch(kind: &str, asked: Option<&str>, got: Option<&str>) -> String {
+    let mut input = serde_json::json!({ "subagent_type": kind, "description": "d", "prompt": "p" });
+    if let Some(m) = asked {
+        input["model"] = serde_json::json!(m);
+    }
+    let mut response = serde_json::json!({ "status": "completed", "agentId": "a1" });
+    if let Some(m) = got {
+        response["resolvedModel"] = serde_json::json!(m);
+    }
+    serde_json::json!({
+        "session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Agent",
+        "tool_input": input, "tool_response": response
+    })
+    .to_string()
+}
+
+fn agent_file(dir: &Path, name: &str, model: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join(format!("{name}.md")),
+        format!("---\nname: {name}\ndescription: d\nmodel: {model}\n---\nbody\n"),
+    )
+    .unwrap();
+}
+
+/// A fallback, an organisation's model list or a provider's mapping can start a
+/// subagent on another model than its file sets, and the lead never hears of
+/// it: a review meant for opus counts as one. The hook tells the lead, as
+/// context after the call; it never blocks. Its script is a stand-in that says
+/// nothing (a note, not a gate).
+#[test]
+fn the_lead_hears_when_a_subagent_runs_on_another_model() {
+    let dir = project();
+    let agents = dir.path().join(".claude/agents");
+    agent_file(&agents, "pinned", "claude-opus-5-5");
+    agent_file(&agents, "quoted", "\"sonnet\"");
+    agent_file(&agents, "inh", "inherit");
+    let d = ocgen::paths::for_shell(dir.path());
+    let env: HashMap<String, String> = [("CLAUDE_PROJECT_DIR".to_string(), d)]
+        .into_iter()
+        .collect();
+    let note_in =
+        |env: &HashMap<String, String>, kind: &str, asked: Option<&str>, got: Option<&str>| {
+            let o = ocgen::hooks::run("agent-model", &launch(kind, asked, got), env);
+            assert_eq!(o.code, 0, "{o:?}");
+            assert!(o.stderr.is_empty(), "{o:?}");
+            (!o.stdout.trim().is_empty()).then(|| {
+                let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
+                assert_eq!(
+                    v["hookSpecificOutput"]["hookEventName"], "PostToolUse",
+                    "{v}"
+                );
+                v["hookSpecificOutput"]["additionalContext"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+        };
+    let note = |kind: &str, asked: Option<&str>, got: Option<&str>| note_in(&env, kind, asked, got);
+
+    // The default reviewer is on opus: any opus passes, however the provider spells it.
+    for got in [
+        "claude-opus-5-5",
+        "claude-opus-5-5[1m]",
+        "us.anthropic.claude-opus-5-5-v1:0",
+        "claude-opus-5",
+    ] {
+        assert_eq!(note("reviewer", None, Some(got)), None, "{got}");
+    }
+    let n = note("reviewer", None, Some("claude-sonnet-5-5")).expect("a note");
+    for part in [
+        "reviewer",
+        "claude-sonnet-5-5",
+        "opus",
+        ".claude/agents/reviewer.md",
+    ] {
+        assert!(n.contains(part), "missing {part:?} in {n}");
+    }
+    // A model the call names is the one expected.
+    assert_eq!(
+        note("reviewer", Some("haiku"), Some("claude-haiku-5-5")),
+        None
+    );
+    let n = note("reviewer", Some("haiku"), Some("claude-opus-5-5")).expect("a note");
+    assert!(n.contains("haiku") && n.contains("this call"), "{n}");
+    // A full ID is that model: a dated or provider form passes, an older one doesn't.
+    for got in [
+        "claude-opus-5-5",
+        "claude-opus-5-5-20261001",
+        "claude-opus-5-5@20261001",
+        "us.anthropic.claude-opus-5-5-v1:0",
+    ] {
+        assert_eq!(note("pinned", None, Some(got)), None, "{got}");
+    }
+    assert!(note("pinned", None, Some("claude-opus-5")).is_some());
+    // A quoted value is read as YAML reads it.
+    assert!(note("quoted", None, Some("claude-opus-5-5")).is_some());
+    // Nothing to compare: inherit, a built-in or unknown agent, no model in the
+    // result, a name that isn't one, another plugin's agent.
+    assert_eq!(note("inh", None, Some("claude-haiku-5-5")), None);
+    assert_eq!(note("Explore", None, Some("claude-haiku-5-5")), None);
+    assert_eq!(note("reviewer", None, None), None);
+    assert_eq!(
+        note("../agents/reviewer", None, Some("claude-sonnet-5-5")),
+        None
+    );
+    assert_eq!(
+        note("other:reviewer", None, Some("claude-sonnet-5-5")),
+        None
+    );
+
+    // From a plugin: its own agents, by the plugin's name.
+    let root = dir.path().join("plug");
+    agent_file(&root.join("agents"), "reviewer", "opus");
+    let mut plugin = env.clone();
+    plugin.insert("OCGEN_AGENT_PLUGIN".into(), "team".into());
+    plugin.insert("CLAUDE_PLUGIN_ROOT".into(), ocgen::paths::for_shell(&root));
+    let n = note_in(&plugin, "team:reviewer", None, Some("claude-sonnet-5-5")).expect("a note");
+    assert!(n.contains("the plugin's agents/reviewer.md"), "{n}");
+    assert_eq!(
+        note_in(&plugin, "team:reviewer", None, Some("claude-opus-5-5")),
+        None
+    );
+    assert_eq!(
+        note_in(&plugin, "reviewer", None, Some("claude-sonnet-5-5")),
+        None
+    );
+
+    // The script stand-in says nothing.
+    let (code, out, err) = sh(
+        dir.path(),
+        "agent-model",
+        &env,
+        &launch("reviewer", None, Some("claude-sonnet-5-5")),
+    );
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+}

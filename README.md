@@ -584,6 +584,17 @@ These only seed new agents: a project keeps the models it recorded, and `ocgen d
 change them. Change one with `ocgen edit agent <name>`, or the research model with
 `claude.research_model` in the project state and `ocgen doctor`.
 
+**When a subagent gets another model.** A model fallback, your organisation's model list or a
+provider's mapping can start a subagent on another model than its file sets, and the lead isn't
+told: a review meant for Opus would count as one. After each `Agent` call, the `agent-model` hook
+compares the model the launch got (Claude Code names it in the call's result) with the one the
+call asks for, else the one `.claude/agents/<name>.md` sets, and on a mismatch tells the lead which
+model the subagent got and to say so wherever it uses the result. It never blocks. An alias is a
+family (`opus` takes any Opus); a full ID is that model in any provider's spelling, never an older
+one; `inherit` and built-in agents are skipped. The plugin's copy compares only the plugin's own
+agents. It runs in the ocgen binary; where none is installed, its script does nothing. It's one
+of the optional hooks: off with the hooks power-up.
+
 ```bash
 ocgen new ./my-team --target claude
 ocgen new ./my-team --target claude --output both --repo me/my-team
@@ -2488,10 +2499,11 @@ if [ "$(ocgen hook --check 2>/dev/null)" = "ocgen-hooks 31" ]; then ocgen hook t
   too), opens them on `note`, opens a `/brief` brief's editor after each write and on `brief`, and asks for each document's other language version, `intent-draft`, which opens `/intent`'s issue draft (and, on `adr`, its intent files)
   in the browser, `intent-approvers`, which checks drafts against the current approvers, and
   `recap-github` and `github-read`, which answer `/recap`'s and Claude's GitHub requests, and
-  `worktree-notes`, which carries a worktree's notes into the main checkout: their scripts do nothing, so without
+  `worktree-notes`, which carries a worktree's notes into the main checkout, and `agent-model`, which
+  tells the lead when a subagent got another model: their scripts do nothing, so without
   ocgen the ledgers stay Markdown only, a brief gets no page, nothing asks for a document's other language, `draft`, `note`, `adr` and `brief` reach Claude as typed, only `ocgen verify` and `ocgen edit intent` report a draft that misses an
-  approver, `/recap` reports GitHub as not checked, Claude asks you to run gh, and removing a
-  worktree deletes its notes.
+  approver, `/recap` reports GitHub as not checked, Claude asks you to run gh, removing a
+  worktree deletes its notes, and the lead isn't told about a subagent's model.
   They need only a POSIX `sh` (Git Bash on Windows): `jq` is used when present and is never
   required (without it, JSON escapes are decoded, and a command holding a `\b`, `\f` or `\u`
   escape is treated as high-impact), and Windows paths (`C:\Users\...`) are handled in both

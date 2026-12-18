@@ -2320,6 +2320,17 @@ impl Project {
             let body = templates::load_embedded("claude/hooks/escalations-report.sh")?;
             components.push(("hooks/escalations-report.sh".to_string(), body));
         }
+        // The note on a subagent's model (its stand-in script says nothing): an
+        // optional hook, like the formatter.
+        if self.claude.powerups.hooks
+            && self
+                .agents
+                .iter()
+                .any(|a| a.mode == "subagent" && !a.disable)
+        {
+            let body = templates::load_embedded("claude/hooks/agent-model.sh")?;
+            components.push(("hooks/agent-model.sh".to_string(), body));
+        }
 
         // Workflow commands ship as skills (`.claude/commands` is legacy): same
         // templates, rendered to skills/<name>/SKILL.md with a `name` and — for the
@@ -3501,6 +3512,25 @@ impl Project {
                 json!({ "matcher": "Agent|Task", "hooks": [ report() ] }),
             );
             push("Stop", json!({ "hooks": [ report() ] }));
+        }
+        // The lead hears when a subagent it started got another model than its
+        // file sets (a fallback, an organisation's model list): a note, never
+        // a block. A plugin's copy compares only the plugin's own agents.
+        if self.claude.powerups.hooks
+            && self
+                .agents
+                .iter()
+                .any(|a| a.mode == "subagent" && !a.disable)
+        {
+            let own = if dir.starts_with("${CLAUDE_PLUGIN_ROOT}") {
+                format!("{prefix}OCGEN_AGENT_PLUGIN='{}' ", self.plugin_name())
+            } else {
+                prefix.to_string()
+            };
+            push(
+                "PostToolUse",
+                json!({ "matcher": "Agent|Task", "hooks": [ command_hook(hook_cmd(&own, dir, "agent-model.sh")) ] }),
+            );
         }
         hooks
     }

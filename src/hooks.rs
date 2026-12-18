@@ -37,7 +37,7 @@ pub const CHECK_TIMEOUT_MAX: u64 = CHECK_GATE_TIMEOUT - 60;
 
 /// Every hook `ocgen hook <name>` accepts (matching the script names minus `.sh`;
 /// `check-broker`, an unregistered prototype, has no script: see `src/broker.rs`).
-pub const NAMES: [&str; 23] = [
+pub const NAMES: [&str; 24] = [
     "subagent-confidence-gate",
     "team-task-completed",
     "team-task-created",
@@ -60,6 +60,7 @@ pub const NAMES: [&str; 23] = [
     "worktree-notes",
     "worker-commit",
     "escalations-report",
+    "agent-model",
     "check-broker",
 ];
 
@@ -163,6 +164,77 @@ fn relative_to(file: &Path, root: &Path) -> Option<String> {
         }
     };
     Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// The `model:` an agent file's frontmatter sets, unquoted as YAML reads a
+/// plain or quoted scalar; `None` without frontmatter or the field.
+fn frontmatter_model(md: &str) -> Option<String> {
+    let mut lines = md.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    for line in lines {
+        let line = line.trim_end();
+        if line == "---" {
+            return None;
+        }
+        if let Some(v) = line.strip_prefix("model:") {
+            let v = v.trim();
+            let v = v
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .or_else(|| v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                .unwrap_or(v);
+            return (!v.is_empty()).then(|| v.to_string());
+        }
+    }
+    None
+}
+
+/// Whether the model a launch got is the one expected. An alias names a
+/// family (`opus` takes any Opus); `inherit`, `default` and `opusplan` expect
+/// nothing of their own. A full ID is that model in any provider's spelling
+/// (`us.anthropic.claude-opus-5-5-v1:0`, `claude-opus-5-5@20261001`), never an
+/// older one (`claude-opus-5` for `claude-opus-5-5`). A `[1m]` suffix is ignored.
+fn model_matches(want: &str, got: &str) -> bool {
+    let norm = |s: &str| {
+        let s = s.trim().to_ascii_lowercase();
+        match s.find('[') {
+            Some(i) => s[..i].to_string(),
+            None => s,
+        }
+    };
+    let (w, g) = (norm(want), norm(got));
+    match w.as_str() {
+        "" | "inherit" | "default" | "opusplan" => true,
+        "opus" | "sonnet" | "haiku" | "fable" => g.contains(&w),
+        _ => model_within(&g, &w) || model_within(&w, &g),
+    }
+}
+
+/// Whether `id` names model `model`: it appears there and isn't followed by
+/// more of a version (`-5`, a digit), only by a date (`-20261001`) or a
+/// provider's suffix (`-v1:0`, `@…`, `:…`).
+fn model_within(id: &str, model: &str) -> bool {
+    if model.is_empty() {
+        return false;
+    }
+    id.match_indices(model).any(|(i, _)| {
+        let rest = &id[i + model.len()..];
+        let Some(first) = rest.chars().next() else {
+            return true;
+        };
+        if first.is_ascii_digit() {
+            return false;
+        }
+        match rest.strip_prefix('-') {
+            Some(after) => {
+                let digits = after.chars().take_while(char::is_ascii_digit).count();
+                digits == 0 || digits >= 8
+            }
+            None => true,
+        }
+    })
 }
 
 /// A note for Claude after a tool call (PostToolUse `additionalContext`).
@@ -432,6 +504,7 @@ pub fn run(name: &str, payload: &str, env: &HashMap<String, String>) -> Outcome 
         "worktree-notes" => h.worktree_notes(),
         "worker-commit" => h.worker_commit(),
         "escalations-report" => h.escalations_report(),
+        "agent-model" => h.agent_model(),
         "check-broker" => h.check_broker(),
         other => Outcome {
             code: 1,
@@ -1705,6 +1778,80 @@ impl<'a> Hook<'a> {
             (Some(_), None) => verdict,
             (None, _) => commit,
         }
+    }
+
+    /// PostToolUse (Agent|Task): tell the lead when a subagent it started got
+    /// another model than the one expected: the call's `model`, else the
+    /// agent file's. Claude Code names the model a launch got (`resolvedModel`
+    /// in the tool's result); a fallback, an organisation's model list or a
+    /// provider's mapping can change it with no word to the lead, whose
+    /// review or research then counts for more than it should. A note as
+    /// context after the call, never a block. In a plugin
+    /// (`OCGEN_AGENT_PLUGIN`), only the plugin's own agents are compared.
+    fn agent_model(&self) -> Outcome {
+        let text = |ptr: &str| {
+            self.json
+                .pointer(ptr)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string()
+        };
+        let got = text("/tool_response/resolvedModel");
+        let kind = text("/tool_input/subagent_type");
+        if got.is_empty() || kind.is_empty() {
+            return Outcome::allow();
+        }
+        let asked = text("/tool_input/model");
+        let (want, source) = if !asked.is_empty() {
+            (asked, "which this call asks for".to_string())
+        } else {
+            let plugin = self.env("OCGEN_AGENT_PLUGIN");
+            let (name, dir, shown) = if plugin.is_empty() {
+                (
+                    kind.as_str(),
+                    self.project().join(".claude/agents"),
+                    ".claude/agents",
+                )
+            } else {
+                let Some(name) = kind.strip_prefix(&format!("{plugin}:")) else {
+                    return Outcome::allow();
+                };
+                let root = self.env("CLAUDE_PLUGIN_ROOT");
+                if root.is_empty() {
+                    return Outcome::allow();
+                }
+                (
+                    name,
+                    PathBuf::from(root).join("agents"),
+                    "the plugin's agents",
+                )
+            };
+            let plain = !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            if !plain {
+                return Outcome::allow();
+            }
+            let Some(m) = fs::read_to_string(dir.join(format!("{name}.md")))
+                .ok()
+                .and_then(|md| frontmatter_model(&md))
+            else {
+                return Outcome::allow();
+            };
+            (m, format!("which {shown}/{name}.md sets"))
+        };
+        if model_matches(&want, &got) {
+            return Outcome::allow();
+        }
+        post_tool_note(format!(
+            "ocgen: the {kind} subagent got {got}, not {want}, {source}. A model fallback, the \
+             organisation's model list or a provider's mapping can change it without a word. Its \
+             work was meant for {want}: say which model it ran on wherever you use its result, \
+             and run it again on {want} when that matters for the task."
+        ))
     }
 
     /// PostToolUse (Agent) and Stop: tell the lead about the agents the loop
