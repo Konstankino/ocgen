@@ -73,11 +73,16 @@ hook_input = [
   "team_name",
   "task_description",
   "last_assistant_message",
+  # agent-model: the subagent a launch asked for and the model it got.
+  "subagent_type",
+  "tool_response",
+  "resolvedModel",
 ]
 # Keys of a hook's entry in settings.json, and of the whole hooks table.
 hook_config = [
   "matcher",
   "onFailure",
+  "shell",
   "statusMessage",
   "disableAllHooks",
   "allowManagedHooksOnly",
@@ -117,6 +122,8 @@ frontmatter = [
   "disable-model-invocation",
   "user-invocable",
   "keep-coding-instructions",
+  "background",
+  "effort",
 ]
 env = [
   "CLAUDE_PROJECT_DIR",
