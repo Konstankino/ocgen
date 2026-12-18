@@ -3,6 +3,7 @@ description: Take a complex task end-to-end — sharpen, plan, research in paral
 argument-hint: "[the goal]"
 model: {{ research_model }}
 effort: high
+background: false
 ---
 Deliver this end-to-end: $ARGUMENTS
 
@@ -166,6 +167,12 @@ and fresh `{{ reviewer }}` runs confirm the findings: the review loop in `.claud
   them, its plan and acceptance criteria); the precedent list from phase 3; the base; the changed files and the diff.
   The `conformance` run marks each precedent Followed, Broken or Not applicable, with its `file:line`, and flags new
   code that duplicates an existing function, type or helper missing from the list.
+- Run each wave with the project's `review-wave` workflow: the Workflow tool, name `review-wave`, with `args.packs` the
+  absolute path of each pack file and, from the second wave on, `args.sentBack` (the last `sendBack`, as returned) and
+  `args.confirmed` (every finding confirmed so far: slug, file, line, claim). It runs the three angles blind, merges
+  the findings, has fresh `{{ reviewer }}` runs try to disprove each, and returns each run's verdict, every finding with
+  its status, `sendBack` (the list to send) and `unresolved`.
+  Run the wave yourself, as the loop says, without the Workflow tool or when the call is refused or fails.
 - A Broken precedent with a reason I approved is not a finding. Send {% if implementer_agent %}`{{ implementer_agent }}`{% else %}the subagent that made the change{% endif %} the confirmed findings that are Critical or High, Broken precedents or duplicates,
   in one list, verbatim, then run a new wave; when nothing is left to send, the check is done. At most {{ review_rounds }} rework rounds.
 - A finding that should go back but is still open after that is **UNRESOLVED** in phase 6, never done; a precedent still

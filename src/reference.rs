@@ -291,7 +291,10 @@ const CLAUDE_FIELDS: &[Field] = &[
                  user-run only. `ocgen add skill` checks these and `ocgen landscape` reports them. \
                  Optional: paths (globs that limit activation), arguments ($name), \
                  disallowed-tools, effort, background: false (a forked skill that waits for its \
-                 result). ocgen's own workflows \
+                 result; any other skill kept in the conversation where Desktop, cloud and \
+                 Remote Control offer to move it to the background). The names synced, \
+                 anthropic-skills and computer-use are refused: Claude Code doesn't load them. \
+                 ocgen's own workflows \
                  (/deliver, /inquire, /workstreams, /brief, …) are skills too, so their names are reserved.",
         example: "commit",
     },

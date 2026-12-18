@@ -1396,6 +1396,22 @@ const BYTES_PER_TOKEN: usize = 4;
 /// skill with one of them never loads.
 pub const RESERVED_SKILL_NAMES: [&str; 2] = ["synced", "anthropic-skills"];
 
+/// The skill name Claude Code (2.1.332+) keeps for its own computer use on a
+/// Mac where that is on: a skill or command of this name stops loading there,
+/// so on a shared project it fails for whichever teammate turns computer use on.
+pub const COMPUTER_USE_SKILL: &str = "computer-use";
+
+/// Why Claude Code doesn't load a skill by this name, or `None` when it does.
+pub fn reserved_skill_name(name: &str) -> Option<&'static str> {
+    if RESERVED_SKILL_NAMES.contains(&name) {
+        Some("is reserved for skills synced from claude.ai: Claude Code never loads a skill by that name")
+    } else if name == COMPUTER_USE_SKILL {
+        Some("is reserved on a Mac with computer use turned on: Claude Code doesn't load a skill or command by that name there")
+    } else {
+        None
+    }
+}
+
 /// A frontmatter value as YAML reads it back unchanged: as typed when YAML
 /// takes it as that text, otherwise double-quoted. Unquoted, ` #` starts a
 /// comment that cuts the value short, `[issue]` is a list, `No` a boolean, `42`
@@ -1476,11 +1492,8 @@ pub fn skill_issues(s: &Skill) -> Vec<String> {
         w.push(format!(
             "name must be lowercase letters, digits and hyphens (≤ {SKILL_NAME_MAX} chars)"
         ));
-    } else if RESERVED_SKILL_NAMES.contains(&s.name.as_str()) {
-        w.push(format!(
-            "'{}' is reserved for skills synced from claude.ai — Claude Code never loads a skill by that name; rename it",
-            s.name
-        ));
+    } else if let Some(why) = reserved_skill_name(&s.name) {
+        w.push(format!("'{}' {why}; rename it", s.name));
     }
 
     // The description is the trigger: Claude loads a skill from it alone.
@@ -1558,8 +1571,10 @@ pub fn skill_issues(s: &Skill) -> Vec<String> {
     if s.disable_model_invocation && s.hidden_from_menu {
         w.push("user-run only AND hidden from the / menu — nobody can invoke it".into());
     }
-    if s.background.is_some() && !s.context_fork {
-        w.push("background only applies to a forked skill (context: fork)".into());
+    // `background: false` also keeps a skill that isn't forked in the
+    // conversation (Claude Code 2.1.337+); `true` only means something for a fork.
+    if s.background == Some(true) && !s.context_fork {
+        w.push("background: true only applies to a forked skill (context: fork)".into());
     }
     let effort = s.effort.trim();
     if !effort.is_empty() && !EFFORT_LEVELS.contains(&effort) {
@@ -1728,5 +1743,8 @@ pub struct Skill {
     /// invoking turn. Claude Code otherwise runs it in the background, with the
     /// smaller tool set background subagents get; `Some(true)` says so explicitly
     /// (what ocgen offered before), `None` leaves it to that default.
+    /// Without a fork, `Some(false)` keeps the running skill in the conversation
+    /// where Claude Code (2.1.337+) offers to move it to the background: Desktop,
+    /// cloud and Remote Control sessions.
     pub background: Option<bool>,
 }

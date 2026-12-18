@@ -1,0 +1,301 @@
+export const meta = {
+  name: 'review-wave',
+  description: 'One wave of the review check: three blind reviewer runs, one per angle, then fresh runs that try to disprove each finding',
+  whenToUse: 'Started by /deliver and /workstreams for each wave of the review check, with the absolute path of each review pack file in args.packs',
+  phases: [
+    { title: 'Review', detail: 'conformance, correctness and tests, blind to each other' },
+    { title: 'Merge', detail: 'one finding per cause and place' },
+    { title: 'Confirm', detail: 'a fresh run tries to disprove each finding' },
+  ],
+}
+
+// Written by ocgen for this project's reviewer; `ocgen doctor` rewrites it.
+// args: packs (absolute paths, one per group of related files), and from the
+// second wave on, sentBack (what the last wave sent back: slug, claim, file,
+// line, fix) and confirmed (the findings confirmed so far: slug, file, line,
+// claim). Returns each run's verdict, every finding with its status, what to
+// send back now, and what stays UNRESOLVED.
+const REVIEWER = '{{ reviewer }}'
+const ANGLES = ['conformance', 'correctness', 'tests']
+const RANK = { Critical: 0, High: 1, Medium: 2, Low: 3 }
+
+// Args sent as a JSON string instead of an object are read all the same.
+const readArgs = (a) => {
+  if (typeof a !== 'string') return a
+  try {
+    return JSON.parse(a)
+  } catch (e) {
+    return {}
+  }
+}
+const given = readArgs(args)
+const input = given && typeof given === 'object' ? given : {}
+const list = (v) => (Array.isArray(v) ? v : [])
+const packs = list(input.packs).filter((p) => typeof p === 'string' && p.trim())
+if (!packs.length) {
+  throw new Error('review-wave needs args.packs: the absolute path of each review pack file')
+}
+const sentBack = list(input.sentBack)
+const confirmedBefore = list(input.confirmed).filter((c) => c && typeof c.slug === 'string')
+
+const TASK = {
+  conformance:
+    'Mark each precedent in the pack Followed, Broken or Not applicable, with its file:line (with no precedent list, first list the code to reuse, the patterns nearby code follows and the contracts callers rely on), and flag new code that duplicates an existing function, type or helper.',
+  correctness:
+    'Check the change against the criteria: logic errors, missed and edge cases, error handling, broken callers or contracts, regressions.',
+  tests:
+    'Check that each criterion and edge case has a test that fails without the change, look for missing negative tests, and for tests that pass whatever the code does.',
+}
+
+const FINDING = {
+  type: 'object',
+  properties: {
+    severity: { type: 'string', enum: ['Critical', 'High', 'Medium', 'Low'] },
+    kind: { type: 'string', enum: ['finding', 'broken-precedent', 'duplicate'] },
+    precedent: { type: 'string' },
+    file: { type: 'string' },
+    line: { type: 'integer' },
+    problem: { type: 'string' },
+    evidence: { type: 'string' },
+    fix: { type: 'string' },
+    verified: { type: 'boolean' },
+    confidence: { type: 'integer' },
+  },
+  required: ['severity', 'kind', 'file', 'problem', 'fix'],
+}
+const REPORT = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string', enum: ['PASS', 'REWORK'] },
+    findings: { type: 'array', items: FINDING },
+    fixesChecked: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string' },
+          holds: { type: 'boolean' },
+          note: { type: 'string' },
+        },
+        required: ['slug', 'holds'],
+      },
+    },
+    notChecked: { type: 'string' },
+  },
+  required: ['verdict', 'findings'],
+}
+const GROUPS = {
+  type: 'object',
+  properties: {
+    groups: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          members: { type: 'array', items: { type: 'integer' } },
+          slug: { type: 'string' },
+          sameAs: { type: 'string' },
+        },
+        required: ['members', 'slug'],
+      },
+    },
+  },
+  required: ['groups'],
+}
+const VERDICTS = {
+  type: 'object',
+  properties: {
+    verdicts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string' },
+          status: { type: 'string', enum: ['Confirmed', 'Rejected', 'Unsettled'] },
+          confidence: { type: 'integer' },
+          reason: { type: 'string' },
+        },
+        required: ['slug', 'status', 'reason'],
+      },
+    },
+  },
+  required: ['verdicts'],
+}
+
+const where = (f) => (f.line ? `${f.file}:${f.line}` : f.file)
+const rank = (f) => (f.severity in RANK ? RANK[f.severity] : RANK.Medium)
+const slugify = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .split('-')
+    .slice(0, 6)
+    .join('-')
+const attempt = async (call) => {
+  try {
+    return await call()
+  } catch (e) {
+    return null
+  }
+}
+
+// --- one blind run per pack and angle; a run with no report runs once more
+phase('Review')
+const runs = []
+for (const pack of packs) for (const angle of ANGLES) runs.push({ pack, angle })
+const reviewPrompt = (r) =>
+  [
+    `You are one of the blind ${REVIEWER} runs of a review wave. Your angle: ${r.angle}. ${TASK[r.angle]}`,
+    `Read the review pack at ${r.pack}: the task, the approved plan or brief with its acceptance criteria, the precedent list, the base, the changed files and the diff. Read the code around the change as you need. Change nothing.`,
+    'Give verdict REWORK for any Critical or High finding, Broken precedent or duplicate, otherwise PASS. For each finding give its severity; its kind (finding, broken-precedent with the precedent named, or duplicate); file and line; the problem; the scenario or evidence; the fix; whether you verified it by reading the code; and your confidence from 0 to 100. In notChecked, say what you could not check.',
+    sentBack.length
+      ? `These findings went back to be fixed after the last wave. First say for each, in fixesChecked, whether its fix holds; then look for flaws the fixes added.\n${JSON.stringify(sentBack)}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+const label = (r, again) =>
+  `${r.angle}${packs.length > 1 ? ` ${packs.indexOf(r.pack) + 1}` : ''}${again ? ' (again)' : ''}`
+const runOnce = (r, again) =>
+  attempt(() =>
+    agent(reviewPrompt(r), { agentType: REVIEWER, schema: REPORT, phase: 'Review', label: label(r, again) }),
+  )
+const reports = await parallel(runs.map((r) => async () => (await runOnce(r, false)) || (await runOnce(r, true))))
+
+const angles = runs.map((r, i) => ({
+  angle: r.angle,
+  pack: r.pack,
+  verdict: reports[i] ? reports[i].verdict : 'UNRESOLVED',
+  notChecked: reports[i] ? reports[i].notChecked || '' : '',
+}))
+const raw = []
+runs.forEach((r, i) => {
+  for (const f of list(reports[i] && reports[i].findings)) raw.push({ ...f, angle: r.angle })
+})
+const fixesChecked = runs.flatMap((r, i) =>
+  list(reports[i] && reports[i].fixesChecked).map((c) => ({ ...c, angle: r.angle })),
+)
+
+// --- one finding per cause and place; every finding stays in exactly one group
+phase('Merge')
+let groups = raw.map((_, i) => ({ members: [i], slug: '', sameAs: '' }))
+if (raw.length > 1 || (raw.length && confirmedBefore.length)) {
+  const merged = await attempt(() =>
+    agent(
+      [
+        'Group these review findings: findings with the same cause in the same place form one group, every other finding is a group of its own. Put each index in exactly one group.',
+        'Give each group a short kebab-case slug that says what it is about, never a code such as F1 or R2.',
+        'If a group has the cause and place of a finding confirmed in an earlier wave, set sameAs to that finding\'s slug.',
+        `Findings (index: angle, severity, place, problem):\n${raw.map((f, i) => `${i}: ${f.angle}, ${f.severity}, ${where(f)}, ${f.problem}`).join('\n')}`,
+        `Confirmed in earlier waves:\n${JSON.stringify(confirmedBefore)}`,
+      ].join('\n\n'),
+      { schema: GROUPS, phase: 'Merge', label: 'merge', effort: 'medium' },
+    ),
+  )
+  if (merged) {
+    const seen = new Set()
+    const kept = []
+    for (const g of list(merged.groups)) {
+      const members = [...new Set(list(g.members))].filter(
+        (i) => Number.isInteger(i) && i >= 0 && i < raw.length && !seen.has(i),
+      )
+      members.forEach((i) => seen.add(i))
+      if (members.length) kept.push({ members, slug: g.slug || '', sameAs: g.sameAs || '' })
+    }
+    raw.forEach((_, i) => {
+      if (!seen.has(i)) kept.push({ members: [i], slug: '', sameAs: '' })
+    })
+    groups = kept
+  }
+}
+const taken = new Set()
+const findings = groups.map((g) => {
+  const ms = g.members.map((i) => raw[i]).sort((a, b) => rank(a) - rank(b))
+  const top = ms[0]
+  const kind = ms.some((m) => m.kind === 'duplicate')
+    ? 'duplicate'
+    : ms.some((m) => m.kind === 'broken-precedent')
+      ? 'broken-precedent'
+      : 'finding'
+  let slug = slugify(g.slug) || slugify(top.problem) || 'finding'
+  if (taken.has(slug)) {
+    let n = 2
+    while (taken.has(`${slug}-${n}`)) n += 1
+    slug = `${slug}-${n}`
+  }
+  taken.add(slug)
+  return {
+    slug,
+    sameAs: g.sameAs,
+    severity: top.severity in RANK ? top.severity : 'Medium',
+    kind,
+    precedent: (ms.find((m) => m.precedent) || {}).precedent || '',
+    file: top.file,
+    line: top.line || 0,
+    problem: top.problem,
+    fix: top.fix,
+    angles: [...new Set(ms.map((m) => m.angle))],
+  }
+})
+
+// --- a fresh run tries to disprove each finding: one per finding of Medium or
+// higher (a Broken precedent or a duplicate counts as Medium), one for the Lows.
+// It gets the claim, its place, the fix and the pack, never the finder's
+// reasoning or confidence. A finding confirmed in an earlier wave isn't again.
+phase('Confirm')
+const earlier = new Set(confirmedBefore.map((c) => c.slug))
+const toCheck = []
+for (const f of findings) {
+  if (f.sameAs && earlier.has(f.sameAs)) {
+    f.slug = f.sameAs
+    f.status = 'Confirmed'
+    f.reason = 'confirmed in an earlier wave'
+  } else {
+    toCheck.push(f)
+  }
+}
+const weighty = (f) => f.kind !== 'finding' || rank(f) <= RANK.Medium
+const batches = toCheck.filter(weighty).map((f) => [f])
+const lows = toCheck.filter((f) => !weighty(f))
+if (lows.length) batches.push(lows)
+const confirmPrompt = (batch) =>
+  [
+    `Try to disprove each claim below by reading the code. The change is in the review pack${packs.length > 1 ? 's' : ''} at ${packs.join(', ')}. Change nothing.`,
+    'For each slug answer Confirmed (you read the code and the claim holds, with your confidence from 0 to 100), Rejected with the reason, or Unsettled with what would settle it.',
+    batch.map((f) => `- ${f.slug}: ${where(f)}: ${f.problem} (proposed fix: ${f.fix})`).join('\n'),
+  ].join('\n\n')
+const verdicts = await parallel(
+  batches.map((batch) => () =>
+    attempt(() =>
+      agent(confirmPrompt(batch), {
+        agentType: REVIEWER,
+        schema: VERDICTS,
+        phase: 'Confirm',
+        label: batch.length === 1 ? batch[0].slug : `${batch.length} low findings`,
+      }),
+    ),
+  ),
+)
+batches.forEach((batch, i) => {
+  for (const f of batch) {
+    const v = list(verdicts[i] && verdicts[i].verdicts).find((x) => x.slug === f.slug)
+    f.status = v ? v.status : 'Unsettled'
+    f.confidence = v && Number.isInteger(v.confidence) ? v.confidence : null
+    f.reason = v ? v.reason : 'no verdict came back'
+  }
+})
+
+const unresolved = [
+  ...angles.filter((a) => a.verdict === 'UNRESOLVED').map((a) => `the ${a.angle} run gave no report (${a.pack})`),
+  ...findings.filter((f) => f.status === 'Unsettled' && rank(f) <= RANK.High).map((f) => f.slug),
+]
+// What goes back: confirmed Critical and High findings, Broken precedents and
+// duplicates. Drop a Broken precedent whose reason the user approved.
+const sendBackNow = findings
+  .filter((f) => f.status === 'Confirmed' && (rank(f) <= RANK.High || f.kind !== 'finding'))
+  .map((f) => ({ slug: f.slug, kind: f.kind, precedent: f.precedent, claim: f.problem, file: f.file, line: f.line, fix: f.fix }))
+log(
+  `${runs.length} runs, ${findings.length} findings, ${findings.filter((f) => f.status === 'Confirmed').length} confirmed, ${sendBackNow.length} to send back, ${unresolved.length} unresolved`,
+)
+return { angles, findings, sendBack: sendBackNow, unresolved, fixesChecked }

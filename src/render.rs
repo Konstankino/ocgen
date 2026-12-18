@@ -258,11 +258,19 @@ fn join_section(base: &str, extra: &str) -> String {
 
 /// User-owned files: ocgen creates them once (with its default) and never
 /// overwrites them, so they're exempt from conflicts, doctor's plan and fingerprints.
-pub const USER_OWNED: [&str; 3] = [
+pub const USER_OWNED: [&str; 4] = [
     "CLAUDE.md",
     crate::claude::INTENT_ISSUE_TEMPLATE,
     crate::claude::INTENT_FILE_TEMPLATE,
+    REVIEW_MD,
 ];
+
+/// The review standard `/code-review` and Claude Code Review read from the
+/// default branch, started from the reviewer's when the team has one.
+pub const REVIEW_MD: &str = "REVIEW.md";
+
+/// One wave of the review check as a Claude Code workflow script.
+pub const REVIEW_WORKFLOW: &str = ".claude/workflows/review-wave.js";
 
 fn user_owned(rel: &Path) -> bool {
     let rel = rel.to_string_lossy().replace('\\', "/");
@@ -2312,6 +2320,17 @@ impl Project {
             let body = templates::load_embedded("claude/hooks/escalations-report.sh")?;
             components.push(("hooks/escalations-report.sh".to_string(), body));
         }
+        // The note on a subagent's model (its stand-in script says nothing): an
+        // optional hook, like the formatter.
+        if self.claude.powerups.hooks
+            && self
+                .agents
+                .iter()
+                .any(|a| a.mode == "subagent" && !a.disable)
+        {
+            let body = templates::load_embedded("claude/hooks/agent-model.sh")?;
+            components.push(("hooks/agent-model.sh".to_string(), body));
+        }
 
         // Workflow commands ship as skills (`.claude/commands` is legacy): same
         // templates, rendered to skills/<name>/SKILL.md with a `name` and — for the
@@ -2479,6 +2498,30 @@ impl Project {
                 PathBuf::from(".worktreeinclude"),
                 templates::load("claude/worktreeinclude")?,
             ));
+            if let Some(reviewer) = self.subagent_for(REVIEWER_ROLE) {
+                // One wave of the review check as a workflow script, which
+                // /deliver and /workstreams start: a fixed fan-out that resumes
+                // after a usage limit, and one result for the lead.
+                out.push((
+                    PathBuf::from(REVIEW_WORKFLOW),
+                    env.render_str(
+                        &templates::load("claude/workflows/review-wave.js.j2")?,
+                        context! { reviewer => reviewer.name },
+                    )
+                    .context("rendering the review-wave workflow")?,
+                ));
+                // The reviewer's standard, for /code-review and Claude Code
+                // Review, which read REVIEW.md from the default branch. A
+                // user-owned starter, like CLAUDE.md.
+                out.push((
+                    PathBuf::from(REVIEW_MD),
+                    env.render_str(
+                        &templates::load("claude/review.md.j2")?,
+                        context! { reviewer => reviewer.name, language => self.language },
+                    )
+                    .context("rendering REVIEW.md")?,
+                ));
+            }
         }
 
         if want_plugin {
@@ -2905,6 +2948,11 @@ impl Project {
             // ignores CLAUDE.md and its shell one-liners prompt under the read block.
             rules.deny.push("Agent(Explore)".into());
         }
+        // The project's own review-wave workflow runs the project's reviewer,
+        // which changes nothing: /deliver and /workstreams start it each wave.
+        if self.claude.powerups.permissions && self.subagent_for(REVIEWER_ROLE).is_some() {
+            rules.allow.push("Workflow(review-wave)".into());
+        }
         // The trusted documentation sites are fetched without asking, by every
         // agent and skill. Only with the permission defaults: without them the
         // user manages settings.json, and the WebFetch guard, which blocks every
@@ -3158,6 +3206,33 @@ impl Project {
             {
                 arr.push(json!({ "hooks": [ gate ] }));
             }
+        }
+        // A skill's injected `!` lines run while it loads, where no PreToolUse
+        // hook sees them. Claude Code 2.1.332+ calls PreSkillShellCommand for
+        // each, with the command in the same `tool_input.command`, so the same
+        // two gates judge them (their JSON keeps `hookEventName: "PreToolUse"`,
+        // as the docs allow for one script on both events). Older Claude Code
+        // ignores the event, warning once per session; `ocgen verify` says so.
+        let mut skill_gates = Vec::new();
+        if self.claude.team.enabled && self.claude.team.approval_gate {
+            skill_gates.push(safety_gate(command_hook(hook_cmd(
+                prefix,
+                dir,
+                "team-approval-gate.sh",
+            ))));
+        }
+        if self.claude.workflow.workstreams {
+            skill_gates.push(safety_gate(command_hook(hook_cmd(
+                prefix,
+                dir,
+                "workstreams-merge-gate.sh",
+            ))));
+        }
+        if !skill_gates.is_empty() {
+            hooks.insert(
+                "PreSkillShellCommand".into(),
+                json!([ { "matcher": "Bash|PowerShell", "hooks": skill_gates } ]),
+            );
         }
         // Per-worker confidence gate: SubagentStart records the tree a subagent
         // starts from; SubagentStop blocks one that changed it but isn't confident
@@ -3437,6 +3512,25 @@ impl Project {
                 json!({ "matcher": "Agent|Task", "hooks": [ report() ] }),
             );
             push("Stop", json!({ "hooks": [ report() ] }));
+        }
+        // The lead hears when a subagent it started got another model than its
+        // file sets (a fallback, an organisation's model list): a note, never
+        // a block. A plugin's copy compares only the plugin's own agents.
+        if self.claude.powerups.hooks
+            && self
+                .agents
+                .iter()
+                .any(|a| a.mode == "subagent" && !a.disable)
+        {
+            let own = if dir.starts_with("${CLAUDE_PLUGIN_ROOT}") {
+                format!("{prefix}OCGEN_AGENT_PLUGIN='{}' ", self.plugin_name())
+            } else {
+                prefix.to_string()
+            };
+            push(
+                "PostToolUse",
+                json!({ "matcher": "Agent|Task", "hooks": [ command_hook(hook_cmd(&own, dir, "agent-model.sh")) ] }),
+            );
         }
         hooks
     }

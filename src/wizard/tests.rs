@@ -41,6 +41,7 @@ fn add_skill_walks_every_prompt_and_writes_the_skill_and_stubs() {
         "",                  // user-run only → no
         "",                  // hide → no
         "",                  // fork → no
+        "y",                 // keep it in the conversation → background: false
         "",                  // model
         "high",              // effort
         "Write",             // disallowed tools
@@ -66,8 +67,13 @@ fn add_skill_walks_every_prompt_and_writes_the_skill_and_stubs() {
     assert_eq!(s.allowed_tools, "Read, Grep, Bash(terraform show:*)");
     assert_eq!(s.effort, "high");
     assert_eq!(s.paths, "**/*.tf");
+    assert_eq!(s.background, Some(false));
     let md = fs::read_to_string(tmp.path().join(".claude/skills/tf-plan-review/SKILL.md")).unwrap();
     assert!(md.contains("effort: high") && md.contains("disallowed-tools: Write"));
+    assert!(
+        md.contains("\nbackground: false\n") && !md.contains("context: fork"),
+        "{md}"
+    );
     assert!(tmp
         .path()
         .join(".claude/skills/tf-plan-review/reference.md")
@@ -112,7 +118,8 @@ fn add_skill_offers_revision_when_checks_fail() {
         "",
         "",
         "",
-        "",
+        "", // fork → no
+        "", // keep it in the conversation → no
         "",
         "",
         "",

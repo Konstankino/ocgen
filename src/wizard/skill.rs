@@ -330,7 +330,15 @@ fn configure_skill(
         };
     } else {
         s.agent = String::new();
-        s.background = None;
+        // Claude Code (2.1.337+) offers to move a running skill to the
+        // background in Desktop, cloud and Remote Control sessions.
+        let stay = ask_confirm(
+            theme,
+            "  Keep it in the conversation (background: false)?",
+            "Yes when it asks you questions or waits for your approval: Desktop, cloud and Remote Control sessions offer to move a running skill to the background, where it can't ask you.",
+            s.background == Some(false),
+        )?;
+        s.background = stay.then_some(false);
     }
     s.model = ask(
         theme,

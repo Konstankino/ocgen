@@ -211,10 +211,9 @@ pub fn verify(project: &Project, root: &Path, opts: &Options) -> Vec<Check> {
             cfg!(windows),
             find_git_bash(&user).as_deref(),
         ));
-        out.push(gates_fail_closed(
-            s,
-            opts.run_claude.then(claude_version).flatten(),
-        ));
+        let claude = opts.run_claude.then(claude_version).flatten();
+        out.push(gates_fail_closed(s, claude));
+        out.push(skill_lines_gated(s, claude));
         out.push(effective(&layers, &expected));
         if shell_ok {
             out.push(approval_gate(&probe, layers.gate_off()));
@@ -742,6 +741,74 @@ fn hook_shells_pinned(settings: &Value) -> Vec<bool> {
 
 /// The first Claude Code that honours a hook's `onFailure`.
 pub const ON_FAILURE_SINCE: (u32, u32, u32) = (2, 1, 295);
+
+/// The first Claude Code that calls PreSkillShellCommand before a skill's
+/// injected `!` lines; older ones run them without it, and open each session
+/// with a warning that the event is unknown.
+pub const SKILL_LINES_SINCE: (u32, u32, u32) = (2, 1, 332);
+
+/// The gates that judge commands on PreToolUse and must judge a skill's
+/// injected lines too, on PreSkillShellCommand.
+const COMMAND_GATES: [&str; 2] = ["team-approval-gate", "workstreams-merge-gate"];
+
+/// Whether a skill's injected `!` lines meet the gates PreToolUse runs: no
+/// PreToolUse hook sees them, only PreSkillShellCommand (Claude Code
+/// [`SKILL_LINES_SINCE`]). `claude` is the installed version, when asked.
+pub fn skill_lines_gated(settings: &Value, claude: Option<(u32, u32, u32)>) -> Check {
+    let name = "skill lines gated";
+    let gates_on = |event: &str| -> Vec<&str> {
+        let one = serde_json::json!({ "hooks": { event: settings["hooks"][event].clone() } });
+        let cmds: Vec<String> = command_hooks(&one)
+            .into_iter()
+            .filter_map(|h| h.get("command").and_then(Value::as_str).map(String::from))
+            .collect();
+        COMMAND_GATES
+            .into_iter()
+            .filter(|g| {
+                cmds.iter().any(|c| {
+                    c.contains(&format!("ocgen hook {g}")) || c.contains(&format!("{g}.sh"))
+                })
+            })
+            .collect()
+    };
+    let pre = gates_on("PreToolUse");
+    if pre.is_empty() {
+        return check(name, Status::Skip, "no command gates configured");
+    }
+    let skill = gates_on("PreSkillShellCommand");
+    let missing: Vec<&str> = pre.iter().filter(|g| !skill.contains(g)).copied().collect();
+    if !missing.is_empty() {
+        return check(
+            name,
+            Status::Warn,
+            format!(
+                "a skill's injected `!` lines skip {}: no PreToolUse hook sees them — run `ocgen doctor`",
+                missing.join(", ")
+            ),
+        );
+    }
+    let since = dotted(SKILL_LINES_SINCE);
+    match claude {
+        Some(v) if v < SKILL_LINES_SINCE => check(
+            name,
+            Status::Warn,
+            format!(
+                "Claude Code {} runs a skill's injected `!` lines without the gates and warns at each start that PreSkillShellCommand is unknown — update Claude Code to {since} or later",
+                dotted(v)
+            ),
+        ),
+        Some(v) => check(
+            name,
+            Status::Pass,
+            format!("{} judge a skill's injected lines too (Claude Code {})", skill.join(", "), dotted(v)),
+        ),
+        None => check(
+            name,
+            Status::Pass,
+            format!("{} judge a skill's injected lines too, on Claude Code {since} or later", skill.join(", ")),
+        ),
+    }
+}
 
 /// The version `claude --version` prints first ("2.1.285 (Claude Code)").
 pub fn claude_version_of(out: &str) -> Option<(u32, u32, u32)> {

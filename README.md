@@ -584,6 +584,17 @@ These only seed new agents: a project keeps the models it recorded, and `ocgen d
 change them. Change one with `ocgen edit agent <name>`, or the research model with
 `claude.research_model` in the project state and `ocgen doctor`.
 
+**When a subagent gets another model.** A model fallback, your organisation's model list or a
+provider's mapping can start a subagent on another model than its file sets, and the lead isn't
+told: a review meant for Opus would count as one. After each `Agent` call, the `agent-model` hook
+compares the model the launch got (Claude Code names it in the call's result) with the one the
+call asks for, else the one `.claude/agents/<name>.md` sets, and on a mismatch tells the lead which
+model the subagent got and to say so wherever it uses the result. It never blocks. An alias is a
+family (`opus` takes any Opus); a full ID is that model in any provider's spelling, never an older
+one; `inherit` and built-in agents are skipped. The plugin's copy compares only the plugin's own
+agents. It runs in the ocgen binary; where none is installed, its script does nothing. It's one
+of the optional hooks: off with the hooks power-up.
+
 ```bash
 ocgen new ./my-team --target claude
 ocgen new ./my-team --target claude --output both --repo me/my-team
@@ -630,6 +641,8 @@ repo used for a plugin's marketplace and release workflow; `--team` enables
 .claude/hooks/*.sh                   # gate scripts, loop guard, optional notify/format/audit hooks
 .claude/output-styles/ocgen-concise.md
 .mcp.json                            # project MCP servers (`ocgen add mcp`)
+.claude/workflows/review-wave.js     # one wave of the review check as a workflow script (with a reviewer; /deliver and /workstreams start it)
+REVIEW.md                            # the reviewer's standard for /code-review and Claude Code Review — yours, written once (with a reviewer)
 .claude/rules/*.md                   # the workflow (and team) rules every session loads
 .claude/statusline.sh                # the status line (optional)
 .claude/.ocgen-state.json            # ocgen's record of the project: `apply`, `doctor` and the hooks read it
@@ -745,6 +758,36 @@ checks; **`/workstreams`** runs it on the integrated change, sending each findin
 back to the worker whose workstream owns it (one that fits no single workstream is reported to you
 as unresolved). Without a reviewer, `/deliver` checks conformance itself, exactly as before, and the
 coordinator gets no review loop.
+
+**A wave as a workflow.** With a reviewer, ocgen also writes `.claude/workflows/review-wave.js`, one
+wave of the loop as a Claude Code [workflow](https://code.claude.com/docs/en/workflows) script,
+and `/deliver` and `/workstreams` start it for each wave (the Workflow tool, `args.packs` the
+absolute path of each pack file; from the second wave on, `args.sentBack` and `args.confirmed`).
+The script runs the three angles blind, as the project's own `reviewer` agent type, one more time
+for a run that dies; merges findings with one call that can't drop any (an index it leaves out
+stays a finding of its own); has a fresh `reviewer` run try to disprove each finding, with the
+claim, its place, the fix and the pack but never the finder's reasoning; and returns each run's
+verdict, every finding with its status, `sendBack` and `unresolved`. The rework rounds and the
+implementer stay with the lead.
+- **Why:** the fan-out runs the same way each time, instead of as the lead reads the rules; a wave
+  stopped by a usage limit resumes from the runs that finished (`p` in `/workflows`, Claude Code
+  2.1.345+, and from where it stopped since 2.1.352); and the lead gets one result, not every report.
+- **Permissions:** `Workflow(review-wave)` is allowed in `settings.json` (with the permission
+  defaults), so the call doesn't ask each time; it runs only the reviewer, which changes nothing.
+- **Without it:** where the Workflow tool is missing (on Pro, until *Dynamic workflows* is turned on
+  in `/config`), refused or fails, the lead runs the wave itself exactly as the loop says. The
+  plugin output doesn't carry the script. A test runs the script in Node with Claude Code's
+  workflow calls stubbed (skipped where Node isn't installed).
+
+**REVIEW.md.** With a reviewer, ocgen starts a root `REVIEW.md` with the reviewer's standard: the
+three angles, accidents over insiders, evidence with `file:line`, at most five nits. Claude Code's
+`/code-review` (2.1.333+, and folder-level `REVIEW.md` files from 2.1.334) and Claude Code Review
+on pull requests read it from the default branch, so they look for what your reviewer looks for.
+It's yours: written once in the project's instruction language, never overwritten (like
+`CLAUDE.md`); `ocgen doctor` writes it again only if it's missing, so keep an empty one to opt out.
+To see whether a change to it finds more real bugs, run `/eval-builder` (beta, Claude Code
+2.1.346+, on a Claude subscription with telemetry on): it replays `/code-review` on your past
+pull requests and reports recall and noise.
 
 **The adversary loop.** The default team ends with `adversary`, a skeptic that hunts accidents:
 the ways ordinary, good-faith use of the change does harm. It checks what the explorer found, the implementer built and the reviewer approved,
@@ -1025,7 +1068,9 @@ shows the same checks for existing skills.
   40 characters, over the 1024-character limit, or missing a "when" (user-run skills are exempt).
 - **A valid name:** lowercase letters, digits and hyphens, up to 64 characters (`tf-plan-review`).
   `synced` and `anthropic-skills` are refused: Claude Code keeps them for skills synced from
-  claude.ai and never loads a project skill by those names.
+  claude.ai and never loads a project skill by those names. So is `computer-use`: on a Mac with
+  computer use turned on, Claude Code (v2.1.332 or later) keeps that name for itself and doesn't
+  load a skill or command by it, so on a shared project it would fail for some teammates.
 - **Keep `SKILL.md` short.** Over 500 lines is flagged, and so is a body over about 5,000 tokens:
   after compaction Claude Code keeps only that much of a skill, so the rules that must always hold
   go first. Put long reference in `reference.md` and deterministic logic in `scripts/`. `add
@@ -1075,7 +1120,16 @@ Newer skill controls are prompted too, each optional:
 - **`background: false`:** for forked skills, wait for the result in the same turn. A forked
   skill otherwise runs in the background (Claude Code's default since v2.1.218), where its
   subagent gets a smaller tool set, without `AskUserQuestion`. Before, ocgen offered
-  `background: true`, which is that default; a skill saved with it keeps the line.
+  `background: true`, which is that default; a skill saved with it keeps the line. For a skill
+  that isn't forked, the question is **Keep it in the conversation?**: since v2.1.337, Desktop,
+  cloud and Remote Control sessions offer to move a running skill to the background, where it
+  can't ask you anything, and `background: false` takes that offer away. Say yes for a skill that
+  asks you questions or waits for your approval. ocgen's own workflow skills that do (`/intake`,
+  `/refine`, `/brief`, `/deliver`, `/inquire`, `/intent`, `/review-intent`, `/proposal`,
+  `/workstreams`, `/team-plan`) carry it; the ones that run on their own (`/recap`, `/chapter`,
+  `/fanout`, `/multi`, `/team`, `/improve-prompt`) don't. Older Claude Code ignores the line on a
+  skill that isn't forked. `background: true` is still flagged on a skill that isn't forked: it
+  only means something for a fork.
 
 The tool picker multi-selects the built-in tools and accepts `Bash(cmd:*)` / `mcp__server__tool`
 patterns, warning (not rejecting) on unrecognized names. The full `SKILL.md` frontmatter is
@@ -2435,7 +2489,7 @@ and inside the ocgen binary (`ocgen hook <name>`). The generated hook command us
 binary when a compatible ocgen is installed, and the script otherwise:
 
 ```sh
-if [ "$(ocgen hook --check 2>/dev/null)" = "ocgen-hooks 30" ]; then ocgen hook team-approval-gate; else sh ".../team-approval-gate.sh"; fi
+if [ "$(ocgen hook --check 2>/dev/null)" = "ocgen-hooks 31" ]; then ocgen hook team-approval-gate; else sh ".../team-approval-gate.sh"; fi
 ```
 
 - **The binary gives you** real JSON parsing instead of `grep`, and hooks that work on
@@ -2445,10 +2499,11 @@ if [ "$(ocgen hook --check 2>/dev/null)" = "ocgen-hooks 30" ]; then ocgen hook t
   too), opens them on `note`, opens a `/brief` brief's editor after each write and on `brief`, and asks for each document's other language version, `intent-draft`, which opens `/intent`'s issue draft (and, on `adr`, its intent files)
   in the browser, `intent-approvers`, which checks drafts against the current approvers, and
   `recap-github` and `github-read`, which answer `/recap`'s and Claude's GitHub requests, and
-  `worktree-notes`, which carries a worktree's notes into the main checkout: their scripts do nothing, so without
+  `worktree-notes`, which carries a worktree's notes into the main checkout, and `agent-model`, which
+  tells the lead when a subagent got another model: their scripts do nothing, so without
   ocgen the ledgers stay Markdown only, a brief gets no page, nothing asks for a document's other language, `draft`, `note`, `adr` and `brief` reach Claude as typed, only `ocgen verify` and `ocgen edit intent` report a draft that misses an
-  approver, `/recap` reports GitHub as not checked, Claude asks you to run gh, and removing a
-  worktree deletes its notes.
+  approver, `/recap` reports GitHub as not checked, Claude asks you to run gh, removing a
+  worktree deletes its notes, and the lead isn't told about a subagent's model.
   They need only a POSIX `sh` (Git Bash on Windows): `jq` is used when present and is never
   required (without it, JSON escapes are decoded, and a command holding a `\b`, `\f` or `\u`
   escape is treated as high-impact), and Windows paths (`C:\Users\...`) are handled in both
@@ -2480,8 +2535,8 @@ own block does:
 
 | Gate | Event | When it can't run |
 |---|---|---|
-| approval gate | `PreToolUse`, every tool | the tool call is blocked |
-| workstreams merge gate | `PreToolUse`, every tool | the tool call is blocked |
+| approval gate | `PreToolUse`, every tool; `PreSkillShellCommand` | the tool call, or the skill's line, is blocked |
+| workstreams merge gate | `PreToolUse`, every tool; `PreSkillShellCommand` | the tool call, or the skill's line, is blocked |
 | WebFetch guard | `PreToolUse`, WebFetch | the fetch is blocked |
 | `shell-sandbox` (native Windows) | `PreToolUse`, Bash and PowerShell | the command is blocked |
 | config audit | `ConfigChange` | Claude Code keeps the settings it loaded |
@@ -2500,6 +2555,20 @@ own block does:
 - **An older Claude Code** ignores the key and runs the hook as before, so there a gate that
   fails lets the action through; `ocgen verify` warns. Projects made before this get the key from
   `ocgen doctor`.
+
+**A skill's own shell lines.** A skill can run shell commands while it loads: `` !`git push` ``,
+or a ` ```! ` block. No `PreToolUse` hook sees those, so a push in a skill you wrote, or in a
+plugin's, would pass the approval gate. Claude Code 2.1.332 and later call `PreSkillShellCommand`
+before each such line, with the command where `PreToolUse` has it, so the approval gate and the
+merge gate run there too (matcher `Bash|PowerShell`, fail-closed). A blocked line doesn't run;
+the skill still loads, and Claude reads `[not run: blocked by hook: …]` in place of its output.
+After the loop guard's budget the skill fails to start (`Operation stopped by hook`).
+- **Older Claude Code** runs such lines without asking any hook, and v2.1.331 or older opens each
+  terminal session with a warning, `Unknown hook event "PreSkillShellCommand" was ignored`.
+  `ocgen verify` says so ("skill lines gated"), and also when a project made before this lacks
+  the entry (`ocgen doctor` adds it). `claude plugin validate` on 2.1.331 or older passes a
+  plugin with it, with a warning that the event is unknown.
+- ocgen's own workflow skills have no such lines; this covers the skills you add and plugins'.
 
 #### The execution-approval line
 
@@ -2732,11 +2801,12 @@ Committing `.claude/` is optional. Both ways work:
 - **Not in git** (nothing under `.claude/` committed): `ocgen new`, `apply` and `doctor` add a
   block to the repository's `.git/info/exclude`. That file is local to your clone, never
   committed, and shared by all its worktrees. The block keeps ocgen's config out of git:
-  `.claude/` settings, rules, hooks, agents, skills, agent memory and state, plus `CLAUDE.md`,
+  `.claude/` settings, rules, hooks, agents, skills, workflow scripts, agent memory and state, plus `CLAUDE.md`,
   `.mcp.json` and `.claude/worktrees/`. Because the config is now git-ignored, the generated `.worktreeinclude`
   copies the settings, rules, hooks, status line, output styles, state file, `/intent` templates,
-  agents, commands, skills, agent memory, `CLAUDE.md` and `.mcp.json` into each new worktree. The copy is a snapshot taken when the
-  worktree is created. `git status` doesn't show these files in this clone.
+  agents, commands, skills, workflow scripts, agent memory, `CLAUDE.md` and `.mcp.json` into each new worktree. The copy is a snapshot taken when the
+  worktree is created. `git status` doesn't show these files in this clone. `REVIEW.md` isn't
+  among them: `/code-review` and Code Review read it only from the default branch, so commit it.
 - **In git:** commit `.claude/` and ignore only the local parts: `.claude/settings.local.json`,
   `.claude/worktrees/`, `.claude/notes/`, `.claude/loop-guard/`, `.claude/team/execution-*` and
   `.claude/agent-memory-local/`. Once anything under `.claude/` is tracked, ocgen stops adding the block and removes it. To
@@ -2851,7 +2921,7 @@ for a plugin; `--team` is off by default. (The `--base-url` flag is OpenCode-onl
 |---|---|
 | `ocgen landscape [dir]` (alias `horizon`) | Read-only overview: agents (alias/tools/colour), skills, workflow/output/team setup, delegation topology, and a **Checks** section. |
 | `ocgen doctor [dir] [--dry-run] [--yes]` | Repair the project and rewrite files (invalid models, colours, empty roles, bad enum values, older state files). Shows a per-file plan with diffs, flags hand edits, offers to keep hand-added permission rules and MCP servers, removes files ocgen no longer generates, asks first, and backs up to `.ocgen-backup/`. |
-| `ocgen verify [dir] [--no-claude]` | Check the project works: up to date, settings valid, no local/user/managed setting turns hooks off or weakens a gate, hooks run (in bash; Git Bash present on Windows), the safety gates block when they fail to run (on Claude Code 2.1.295+), every gate is ocgen's own and the approval gate blocks, http:// WebFetch is blocked, a no-op `cd` is dropped, `/inquire` ledgers get their HTML view, `note` opens them, `draft` opens the `/intent` issue draft and `adr` its intent files, a `/brief` brief's write is remembered and `brief` is answered (the `/brief hook` and `/brief word` probes), `/recap`'s GitHub request gets an answer, pending intents and drafts name the current approvers, the sandbox is on behind the gate, the hooks' sandbox works here, the pre-push hook blocks Claude and lets you through, scripts use LF, the statusline renders, ocgen on PATH is current, Claude Code validation passes. Runs only what ocgen generates. Exits 1 on failure. |
+| `ocgen verify [dir] [--no-claude]` | Check the project works: up to date, settings valid, no local/user/managed setting turns hooks off or weakens a gate, hooks run (in bash; Git Bash present on Windows), the safety gates block when they fail to run (on Claude Code 2.1.295+), a skill's own shell lines meet the gates (on Claude Code 2.1.332+), every gate is ocgen's own and the approval gate blocks, http:// WebFetch is blocked, a no-op `cd` is dropped, `/inquire` ledgers get their HTML view, `note` opens them, `draft` opens the `/intent` issue draft and `adr` its intent files, a `/brief` brief's write is remembered and `brief` is answered (the `/brief hook` and `/brief word` probes), `/recap`'s GitHub request gets an answer, pending intents and drafts name the current approvers, the sandbox is on behind the gate, the hooks' sandbox works here, the pre-push hook blocks Claude and lets you through, scripts use LF, the statusline renders, ocgen on PATH is current, Claude Code validation passes. Runs only what ocgen generates. Exits 1 on failure. |
 | `ocgen approve [dir] [--minutes N] [--status] [--revoke]` | You approve high-impact actions for 1–1440 minutes (default 30). Refuses to run under Claude Code or without a terminal. |
 | `ocgen verify [dir] --run-check` | Also run the project's committed check command, as you and unsandboxed (only on a repository you trust). |
 | `ocgen notes open [topic]` | Show an `/inquire` ledger's HTML page: refresh the tab that shows it, or open one ([details](#the-visual-ledger)); `ocgen notes open workstreams` does the same for the `/workstreams` board's page. |
@@ -2884,8 +2954,8 @@ never overwrites them:
 - **Plugin evals** (`claude plugin eval`), and `claude plugin validate` in the release workflow.
 - **Path-scoped rules** (`paths:` in `.claude/rules/*.md`), `CLAUDE.local.md`, and monorepo
   options (`worktree.sparsePaths`, `claudeMdExcludes`).
-- **Workflow templates** (`.claude/workflows/*.js`), a `subagentStatusLine`, and `doctor`
-  warnings for settings that only apply after workspace trust.
+- **More workflow scripts** (`.claude/workflows/*.js`; the review wave is generated), a
+  `subagentStatusLine`, and `doctor` warnings for settings that only apply after workspace trust.
 
 ## Customising the templates
 

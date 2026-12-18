@@ -68,12 +68,13 @@ weakened() {
             echo "turns off the approval gate"
             return
         fi
-        case "$text" in
-        *team-approval-gate*) ;;
-        *)
-            [ -n "$ours" ] && echo "removes the approval gate hook" && return
-            ;;
-        esac
+        # On PreToolUse and on PreSkillShellCommand (a skill's own shell lines):
+        # each entry names the script once, so one entry left is a weaker gate too.
+        n=$(printf '%s' "$text" | grep -o 'team-approval-gate\.sh' | wc -l | tr -d ' ')
+        if [ -n "$ours" ] && [ "${n:-0}" -lt 2 ]; then
+            echo "removes the approval gate hook"
+            return
+        fi
     fi
     if [ -n "${OCGEN_WEBFETCH_DOMAINS+set}" ]; then
         trusted=" $(printf '%s' "$OCGEN_WEBFETCH_DOMAINS" | LC_ALL=C tr 'A-Z' 'a-z' | tr -s '[:space:]' ' ') "

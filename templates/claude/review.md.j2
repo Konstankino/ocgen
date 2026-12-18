@@ -1,0 +1,55 @@
+{% if language == "Ukrainian" -%}
+# Інструкції для ревʼю
+
+Стандарт, за яким зміни перевіряють агенти ревʼю цього проєкту ({{ reviewer }} від ocgen: три
+ракурси, і кожну знахідку підтверджують, перш ніж зарахувати). Його читають `/code-review`,
+Claude Code Review у pull request і ваші колеги, з основної гілки. Файл ваш: ocgen пише його
+один раз і більше не змінює.
+
+## Важливе
+- **Відповідність.** Код, що порушує шаблон, якого дотримується код довкола, або контракт, на який
+  покладаються ті, хто його викликає, а pull request не пояснює чому. Новий код, що дублює наявну
+  функцію, тип чи допоміжний засіб.
+- **Правильність.** Логічні помилки, пропущені й крайні випадки, обробка помилок, що приховує збій,
+  зламані виклики, регресії.
+- **Тести.** Поведінка чи крайній випадок, які додає зміна, без тесту, що падає без неї; тест, що
+  проходить, хоч би що робив код; немає негативного тесту.
+- **Випадковості.** Шкода від звичайного сумлінного використання: налаштування за замовчуванням, що
+  робить більше, ніж треба; перевірка, яка все пропускає, коли не може запуститися; руйнівний крок
+  без підтвердження чи шляху назад; повідомлення, що приховує, що сталося насправді. Сценарій, де
+  хтось навмисно зловживає доступом, який уже має, не важливий: згадай його один раз, одним рядком.
+
+## Докази
+- Назви файл і рядок, а також вхідні дані чи кроки, на яких усе ламається.
+- Скажи, чи ти перевірив це, прочитавши код, чи це висновок; не подавай здогад як факт.
+
+## Коротко
+- Не більше пʼяти дрібниць (nits). Пропускай те, що й так виправляє форматер чи лінтер.
+{%- else -%}
+# Review instructions
+
+The standard this project's own review agents apply ({{ reviewer }}, from ocgen: three angles,
+and each finding confirmed before it counts). `/code-review`, Claude Code Review on pull
+requests and your teammates read it from the default branch. It's yours: ocgen writes it once
+and never changes it.
+
+## Important
+- **Conformance.** Code that breaks a pattern the code around it follows, or a contract its
+  callers rely on, when the pull request gives no reason. New code that duplicates an existing
+  function, type or helper.
+- **Correctness.** Logic errors, missed and edge cases, error handling that hides a failure,
+  broken callers, regressions.
+- **Tests.** A behaviour or edge case the change adds with no test that fails without it; a test
+  that passes whatever the code does; a missing negative test.
+- **Accidents.** Harm from ordinary, good-faith use: a default that does more than intended, a
+  check that lets everything through when it can't run, a destructive step with no confirmation
+  or way back, a message that hides what really happened. A scenario that needs someone to abuse
+  access they already have is not important: mention it once, in one line.
+
+## Evidence
+- Name the file and line, and the input or steps that go wrong.
+- Say whether you checked it by reading the code or infer it; never report a guess as a fact.
+
+## Keep it short
+- At most five nits. Skip what the formatter or linter already fixes.
+{%- endif %}

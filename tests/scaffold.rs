@@ -1438,6 +1438,7 @@ fn claude_team_enabled_without_hook_stubs() {
     p.claude.workflow.brief = false; // nor is the notes hook that opens a brief's page
     p.claude.workflow.chapter = false; // nor is the hook that saves a worktree's notes
     p.claude.workflow.proposal = false; // nor is that hook for its folders
+    p.claude.powerups.hooks = false; // nor is the note on a subagent's model
 
     let dir = tempdir().unwrap();
     p.scaffold(dir.path(), false).unwrap();
@@ -1579,6 +1580,57 @@ fn team_confidence_zero_disables_gate() {
         .exists());
     // The base team command is still emitted.
     assert!(dir.path().join(".claude/skills/team/SKILL.md").is_file());
+}
+
+/// A skill's injected `` !`…` `` lines run while it loads, where no PreToolUse
+/// hook sees them: Claude Code 2.1.332+ calls PreSkillShellCommand for each, so
+/// the approval and merge gates run there too, with the matcher the docs give
+/// and failing closed like on PreToolUse.
+#[test]
+fn skill_shell_lines_get_the_gates() {
+    let settings = |approval: bool, workstreams: bool| {
+        let mut p = claude_default("skl");
+        p.claude.team.enabled = approval;
+        p.claude.team.approval_gate = approval;
+        p.claude.workflow.workstreams = workstreams;
+        let dir = tempdir().unwrap();
+        p.scaffold(dir.path(), false).unwrap();
+        serde_json::from_str::<serde_json::Value>(&read(dir.path(), ".claude/settings.json"))
+            .unwrap()
+    };
+    let gates = |s: &serde_json::Value| -> Vec<String> {
+        let groups = s["hooks"]["PreSkillShellCommand"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut names = Vec::new();
+        for g in &groups {
+            assert_eq!(g["matcher"], "Bash|PowerShell", "{g}");
+            for h in g["hooks"].as_array().unwrap() {
+                assert_eq!(h["onFailure"], "block", "{h}");
+                assert_eq!(h["shell"], "bash", "{h}");
+                let cmd = h["command"].as_str().unwrap();
+                for gate in ["team-approval-gate", "workstreams-merge-gate"] {
+                    if cmd.contains(&format!("{gate}.sh")) {
+                        assert!(cmd.contains(&format!("ocgen hook {gate}")), "{cmd}");
+                        names.push(gate.to_string());
+                    }
+                }
+            }
+        }
+        names
+    };
+    assert_eq!(
+        gates(&settings(true, true)),
+        ["team-approval-gate", "workstreams-merge-gate"]
+    );
+    assert_eq!(gates(&settings(true, false)), ["team-approval-gate"]);
+    assert_eq!(gates(&settings(false, true)), ["workstreams-merge-gate"]);
+    let none = settings(false, false);
+    assert!(
+        none["hooks"].get("PreSkillShellCommand").is_none(),
+        "{none}"
+    );
 }
 
 #[test]
@@ -2842,6 +2894,8 @@ fn worktreeinclude_carries_claude_config_but_not_runtime_dirs() {
         ".claude/agents/**",
         ".claude/commands/**",
         ".claude/skills/**",
+        // The review wave's workflow script, which /deliver starts in a worktree too.
+        ".claude/workflows/*.js",
         // The agents' memory, kept by the lead in the main checkout.
         ".claude/agent-memory/**",
         ".claude/agent-memory-local/**",
@@ -2941,6 +2995,13 @@ fn skill_issues_flag_each_rule() {
         assert!(ocgen::validate::skill_name(reserved).is_err(), "{reserved}");
     }
     assert!(ocgen::validate::skill_name("synced-notes").is_ok());
+    // On a Mac with computer use on, Claude Code (2.1.332+) keeps `computer-use`
+    // for itself and stops loading a skill or command by that name.
+    let cu = with(&|s| s.name = "computer-use".into());
+    assert!(has(&cu, "reserved") && has(&cu, "computer use"), "{cu:?}");
+    let refused = ocgen::validate::skill_name("computer-use").unwrap_err();
+    assert!(refused.contains("computer use"), "{refused}");
+    assert!(ocgen::validate::skill_name("computer-use-notes").is_ok());
     // The description is the trigger.
     assert!(has(&with(&|s| s.description.clear()), "description"));
     assert!(has(
@@ -4364,15 +4425,80 @@ fn full_skill_frontmatter_renders_and_is_checked() {
         assert!(md.contains(line), "missing {line:?} in:\n{md}");
     }
     assert!(skill_issues(&s).is_empty(), "{:?}", skill_issues(&s));
-    // background only makes sense for a forked skill; effort must be a real level.
+    // background: true only means something for a forked skill; effort must be
+    // a real level.
     let mut bad = s.clone();
     bad.context_fork = false;
+    bad.agent.clear();
+    bad.background = Some(true);
     bad.effort = "turbo".into();
     let issues = skill_issues(&bad);
     assert!(
         has(&issues, "background") && has(&issues, "effort"),
         "{issues:?}"
     );
+    // background: false also keeps a skill that isn't forked in the conversation
+    // (Claude Code 2.1.337+), and is written as set.
+    let mut inline = s.clone();
+    inline.name = "tf-plan-ask".into();
+    inline.context_fork = false;
+    inline.agent.clear();
+    inline.background = Some(false);
+    assert!(
+        skill_issues(&inline).is_empty(),
+        "{:?}",
+        skill_issues(&inline)
+    );
+    let dir = tempdir().unwrap();
+    let mut p = claude_default("sf2");
+    p.skills.push(inline);
+    p.scaffold(dir.path(), false).unwrap();
+    let fm = frontmatter(&read(dir.path(), ".claude/skills/tf-plan-ask/SKILL.md"));
+    assert!(fm.iter().any(|l| l == "background: false"), "{fm:?}");
+    assert!(!fm.iter().any(|l| l.starts_with("context:")), "{fm:?}");
+}
+
+/// Claude Code (2.1.337+) offers to move a running skill to the background in
+/// Desktop, cloud and Remote Control sessions, where it can't ask you anything.
+/// The workflow skills that interview you or wait for your approval stay in the
+/// conversation; the ones that run on their own may go.
+#[test]
+fn workflow_skills_that_ask_you_stay_in_the_conversation() {
+    let dir = tempdir().unwrap();
+    let mut p = claude_default("bg");
+    p.claude.team.enabled = true;
+    p.claude.team.plan_gate = true;
+    p.scaffold(dir.path(), false).unwrap();
+    let skill = |s: &str| frontmatter(&read(dir.path(), &format!(".claude/skills/{s}/SKILL.md")));
+    for s in [
+        "brief",
+        "deliver",
+        "inquire",
+        "intake",
+        "intent",
+        "proposal",
+        "refine",
+        "review-intent",
+        "team-plan",
+        "workstreams",
+    ] {
+        let fm = skill(s);
+        assert!(fm.iter().any(|l| l == "background: false"), "{s}: {fm:?}");
+    }
+    for s in [
+        "chapter",
+        "fanout",
+        "improve-prompt",
+        "multi",
+        "recap",
+        "team",
+    ] {
+        let fm = skill(s);
+        assert!(
+            !fm.iter().any(|l| l.starts_with("background:")),
+            "{s}: {fm:?}"
+        );
+    }
 }
 
 fn forked(agent: &str) -> Skill {
@@ -5189,10 +5315,62 @@ fn safety_gates_block_the_action_when_they_fail() {
             }
         }
         gates.sort_unstable();
+        // Every safety gate once, and the two command gates once more, on a
+        // skill's own shell lines (PreSkillShellCommand).
         let mut want = ocgen::hooks::FAIL_CLOSED.to_vec();
+        want.extend(["team-approval-gate", "workstreams-merge-gate"]);
         want.sort_unstable();
-        assert_eq!(gates, want, "every safety gate, once");
+        assert_eq!(
+            gates, want,
+            "every safety gate, once, and the command gates on skill lines"
+        );
     }
+}
+
+/// A skill's injected `!` lines meet the gates only through
+/// PreSkillShellCommand, which Claude Code knows from 2.1.332: `ocgen verify`
+/// says when the gates miss them, here or in a project made before.
+#[test]
+fn verify_says_whether_skill_lines_meet_the_gates() {
+    use ocgen::verify::{skill_lines_gated, Status, SKILL_LINES_SINCE};
+    let cmd = |gate: &str| {
+        format!("if [ \"$(ocgen hook --check 2>/dev/null)\" = \"ocgen-hooks 30\" ]; then ocgen hook {gate}; else sh \".claude/hooks/{gate}.sh\"; fi")
+    };
+    let hook = |gate: &str| serde_json::json!({ "type": "command", "command": cmd(gate), "shell": "bash", "onFailure": "block" });
+    let pre = serde_json::json!([ { "hooks": [ hook("team-approval-gate") ] } ]);
+    let both = serde_json::json!({ "hooks": {
+        "PreToolUse": pre,
+        "PreSkillShellCommand": [ { "matcher": "Bash|PowerShell", "hooks": [ hook("team-approval-gate") ] } ]
+    } });
+    let stale = serde_json::json!({ "hooks": { "PreToolUse": pre } });
+    assert_eq!(SKILL_LINES_SINCE, (2, 1, 332));
+
+    let c = skill_lines_gated(&both, Some((2, 1, 340)));
+    assert_eq!(c.status, Status::Pass, "{}", c.detail);
+    let c = skill_lines_gated(&both, None);
+    assert_eq!(c.status, Status::Pass, "{}", c.detail);
+    assert!(c.detail.contains("2.1.332"), "{}", c.detail);
+    // Older Claude Code runs the lines unchecked and warns about the event.
+    let c = skill_lines_gated(&both, Some((2, 1, 317)));
+    assert_eq!(c.status, Status::Warn, "{}", c.detail);
+    assert!(
+        c.detail.contains("2.1.317") && c.detail.contains("2.1.332"),
+        "{}",
+        c.detail
+    );
+    // A project made before ocgen gated the lines.
+    let c = skill_lines_gated(&stale, Some((2, 1, 340)));
+    assert_eq!(c.status, Status::Warn, "{}", c.detail);
+    assert!(
+        c.detail.contains("team-approval-gate") && c.detail.contains("ocgen doctor"),
+        "{}",
+        c.detail
+    );
+    // No gate on PreToolUse: nothing to carry over.
+    let other = serde_json::json!({ "hooks": { "Stop": [ { "hooks": [
+        { "type": "command", "command": cmd("escalations-report"), "shell": "bash" }
+    ] } ] } });
+    assert_eq!(skill_lines_gated(&other, None).status, Status::Skip);
 }
 
 #[test]
@@ -6821,7 +6999,7 @@ fn inquire_registers_the_notes_hook() {
     assert_eq!(notes["matcher"], "Write|Edit|MultiEdit");
     let cmd = notes["hooks"][0]["command"].as_str().unwrap();
     assert!(
-        cmd.contains("ocgen hook inquire-notes") && cmd.contains("ocgen-hooks 30"),
+        cmd.contains("ocgen hook inquire-notes") && cmd.contains("ocgen-hooks 31"),
         "{cmd}"
     );
     assert_eq!(notes["hooks"][0]["shell"], "bash");
@@ -7025,4 +7203,50 @@ fn verify_reports_the_notes_view() {
     assert_eq!(status_of(&checks, "notes view"), Status::Skip);
     // One language and no reading copies: nothing to keep in step.
     assert_eq!(status_of(&checks, "language versions"), Status::Skip);
+}
+
+/// A Claude project with subagents gets the note on a subagent's model after
+/// each Agent call; the plugin's copy names its plugin, so it compares only the
+/// plugin's own agents.
+#[test]
+fn agent_calls_get_the_model_note() {
+    let dir = tempdir().unwrap();
+    let mut p = claude_default("am");
+    p.claude.output = Output {
+        project: true,
+        plugin: true,
+    };
+    p.scaffold(dir.path(), false).unwrap();
+    let find = |table: &serde_json::Value| -> String {
+        table["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| g["matcher"] == "Agent|Task")
+            .flat_map(|g| g["hooks"].as_array().unwrap().clone())
+            .filter_map(|h| h["command"].as_str().map(String::from))
+            .find(|c| c.contains("agent-model"))
+            .expect("an agent-model hook")
+    };
+    let project = find(&settings_of(dir.path()));
+    assert!(
+        project.contains("ocgen hook agent-model") && !project.contains("OCGEN_AGENT_PLUGIN"),
+        "{project}"
+    );
+    assert!(dir.path().join(".claude/hooks/agent-model.sh").is_file());
+    let plugin: serde_json::Value =
+        serde_json::from_str(&read(dir.path(), "plugin/am/hooks/hooks.json")).unwrap();
+    let cmd = find(&plugin);
+    assert!(
+        cmd.contains("OCGEN_AGENT_PLUGIN='am' ocgen hook agent-model"),
+        "{cmd}"
+    );
+
+    // No subagents: nothing to compare.
+    let dir = tempdir().unwrap();
+    let mut p = claude_default("none");
+    p.agents.retain(|a| a.mode != "subagent");
+    p.scaffold(dir.path(), false).unwrap();
+    assert!(!settings_of(dir.path()).to_string().contains("agent-model"));
+    assert!(!dir.path().join(".claude/hooks/agent-model.sh").exists());
 }
