@@ -38,11 +38,11 @@ context: fork
 {% if skill.agent -%}
 agent: {{ skill.agent | yaml }}
 {% endif -%}
+{% endif -%}
 {% if skill.background is true -%}
 background: true
 {% elif skill.background is false -%}
 background: false
-{% endif -%}
 {% endif -%}
 ---
 {{ skill.body }}

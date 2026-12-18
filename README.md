@@ -1025,7 +1025,9 @@ shows the same checks for existing skills.
   40 characters, over the 1024-character limit, or missing a "when" (user-run skills are exempt).
 - **A valid name:** lowercase letters, digits and hyphens, up to 64 characters (`tf-plan-review`).
   `synced` and `anthropic-skills` are refused: Claude Code keeps them for skills synced from
-  claude.ai and never loads a project skill by those names.
+  claude.ai and never loads a project skill by those names. So is `computer-use`: on a Mac with
+  computer use turned on, Claude Code (v2.1.332 or later) keeps that name for itself and doesn't
+  load a skill or command by it, so on a shared project it would fail for some teammates.
 - **Keep `SKILL.md` short.** Over 500 lines is flagged, and so is a body over about 5,000 tokens:
   after compaction Claude Code keeps only that much of a skill, so the rules that must always hold
   go first. Put long reference in `reference.md` and deterministic logic in `scripts/`. `add
@@ -1075,7 +1077,16 @@ Newer skill controls are prompted too, each optional:
 - **`background: false`:** for forked skills, wait for the result in the same turn. A forked
   skill otherwise runs in the background (Claude Code's default since v2.1.218), where its
   subagent gets a smaller tool set, without `AskUserQuestion`. Before, ocgen offered
-  `background: true`, which is that default; a skill saved with it keeps the line.
+  `background: true`, which is that default; a skill saved with it keeps the line. For a skill
+  that isn't forked, the question is **Keep it in the conversation?**: since v2.1.337, Desktop,
+  cloud and Remote Control sessions offer to move a running skill to the background, where it
+  can't ask you anything, and `background: false` takes that offer away. Say yes for a skill that
+  asks you questions or waits for your approval. ocgen's own workflow skills that do (`/intake`,
+  `/refine`, `/brief`, `/deliver`, `/inquire`, `/intent`, `/review-intent`, `/proposal`,
+  `/workstreams`, `/team-plan`) carry it; the ones that run on their own (`/recap`, `/chapter`,
+  `/fanout`, `/multi`, `/team`, `/improve-prompt`) don't. Older Claude Code ignores the line on a
+  skill that isn't forked. `background: true` is still flagged on a skill that isn't forked: it
+  only means something for a fork.
 
 The tool picker multi-selects the built-in tools and accepts `Bash(cmd:*)` / `mcp__server__tool`
 patterns, warning (not rejecting) on unrecognized names. The full `SKILL.md` frontmatter is

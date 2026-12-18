@@ -2941,6 +2941,13 @@ fn skill_issues_flag_each_rule() {
         assert!(ocgen::validate::skill_name(reserved).is_err(), "{reserved}");
     }
     assert!(ocgen::validate::skill_name("synced-notes").is_ok());
+    // On a Mac with computer use on, Claude Code (2.1.332+) keeps `computer-use`
+    // for itself and stops loading a skill or command by that name.
+    let cu = with(&|s| s.name = "computer-use".into());
+    assert!(has(&cu, "reserved") && has(&cu, "computer use"), "{cu:?}");
+    let refused = ocgen::validate::skill_name("computer-use").unwrap_err();
+    assert!(refused.contains("computer use"), "{refused}");
+    assert!(ocgen::validate::skill_name("computer-use-notes").is_ok());
     // The description is the trigger.
     assert!(has(&with(&|s| s.description.clear()), "description"));
     assert!(has(
@@ -4364,15 +4371,80 @@ fn full_skill_frontmatter_renders_and_is_checked() {
         assert!(md.contains(line), "missing {line:?} in:\n{md}");
     }
     assert!(skill_issues(&s).is_empty(), "{:?}", skill_issues(&s));
-    // background only makes sense for a forked skill; effort must be a real level.
+    // background: true only means something for a forked skill; effort must be
+    // a real level.
     let mut bad = s.clone();
     bad.context_fork = false;
+    bad.agent.clear();
+    bad.background = Some(true);
     bad.effort = "turbo".into();
     let issues = skill_issues(&bad);
     assert!(
         has(&issues, "background") && has(&issues, "effort"),
         "{issues:?}"
     );
+    // background: false also keeps a skill that isn't forked in the conversation
+    // (Claude Code 2.1.337+), and is written as set.
+    let mut inline = s.clone();
+    inline.name = "tf-plan-ask".into();
+    inline.context_fork = false;
+    inline.agent.clear();
+    inline.background = Some(false);
+    assert!(
+        skill_issues(&inline).is_empty(),
+        "{:?}",
+        skill_issues(&inline)
+    );
+    let dir = tempdir().unwrap();
+    let mut p = claude_default("sf2");
+    p.skills.push(inline);
+    p.scaffold(dir.path(), false).unwrap();
+    let fm = frontmatter(&read(dir.path(), ".claude/skills/tf-plan-ask/SKILL.md"));
+    assert!(fm.iter().any(|l| l == "background: false"), "{fm:?}");
+    assert!(!fm.iter().any(|l| l.starts_with("context:")), "{fm:?}");
+}
+
+/// Claude Code (2.1.337+) offers to move a running skill to the background in
+/// Desktop, cloud and Remote Control sessions, where it can't ask you anything.
+/// The workflow skills that interview you or wait for your approval stay in the
+/// conversation; the ones that run on their own may go.
+#[test]
+fn workflow_skills_that_ask_you_stay_in_the_conversation() {
+    let dir = tempdir().unwrap();
+    let mut p = claude_default("bg");
+    p.claude.team.enabled = true;
+    p.claude.team.plan_gate = true;
+    p.scaffold(dir.path(), false).unwrap();
+    let skill = |s: &str| frontmatter(&read(dir.path(), &format!(".claude/skills/{s}/SKILL.md")));
+    for s in [
+        "brief",
+        "deliver",
+        "inquire",
+        "intake",
+        "intent",
+        "proposal",
+        "refine",
+        "review-intent",
+        "team-plan",
+        "workstreams",
+    ] {
+        let fm = skill(s);
+        assert!(fm.iter().any(|l| l == "background: false"), "{s}: {fm:?}");
+    }
+    for s in [
+        "chapter",
+        "fanout",
+        "improve-prompt",
+        "multi",
+        "recap",
+        "team",
+    ] {
+        let fm = skill(s);
+        assert!(
+            !fm.iter().any(|l| l.starts_with("background:")),
+            "{s}: {fm:?}"
+        );
+    }
 }
 
 fn forked(agent: &str) -> Skill {
