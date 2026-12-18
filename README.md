@@ -3064,6 +3064,13 @@ The scaffolding logic lives in the library (`src/render.rs`). The wizard (`src/w
 plus `skill.rs` and `mcp.rs`) is a [dialoguer](https://docs.rs/dialoguer) layer on top, and all
 its prompts go through `src/prompt.rs`.
 
+**Keeping up with Claude Code.** `.github/workflows/claude-code-watch.yml` reads each new Claude
+Code release once a day against `tools/claude-code-watch/surface.toml` (the hook events, keys,
+frontmatter, commands and variables ocgen uses) and keeps one issue labelled `claude-code-watch`
+with what is worth reading. When ocgen starts or stops using something of Claude Code's, change
+`surface.toml` in the same pull request: `watch.py drift` fails when its hook events and
+`src/render.rs` disagree. See [`tools/claude-code-watch/README.md`](tools/claude-code-watch/README.md).
+
 ### Coverage
 
 ```bash
