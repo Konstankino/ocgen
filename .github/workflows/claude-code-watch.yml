@@ -1,0 +1,223 @@
+name: Claude Code watch
+
+# Keeps ocgen in step with Claude Code. Once a day it reads Claude Code's
+# changelog and hooks reference, keeps the entries that touch what ocgen
+# generates or reads (tools/claude-code-watch/surface.toml says what that is),
+# and holds them in one open issue labelled `claude-code-watch`: opened when
+# there is something to read, rewritten as releases arrive. Nothing is reported
+# twice: the report starts after `reviewed` in surface.toml, or after the last
+# closed watch issue if that is later.
+#
+# `triage` is off until the repository variable CLAUDE_CODE_WATCH_TRIAGE is
+# `true`: Claude Code then reads the report and ocgen's source, and says in a
+# comment which entries need a change. See tools/claude-code-watch/README.md.
+#
+# Third-party actions are pinned to commit SHAs (the version is in the trailing
+# comment). Only `watch` and `comment` can write, and only to issues; the job
+# that runs Claude Code holds no token that can.
+on:
+  schedule:
+    # 05:23 UTC. GitHub pauses schedules in a public repository after 60 days
+    # without activity, and says so by email.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Write the report to the run's summary only; open or change no issue
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - "tools/claude-code-watch/**"
+      - ".github/workflows/claude-code-watch.yml"
+      # `watch.py drift` reads the hook events it registers.
+      - "src/render.rs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'watch' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CHANGELOG_URL: https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md
+  HOOKS_URL: https://code.claude.com/docs/en/hooks.md
+
+jobs:
+  check:
+    name: tests and surface drift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests
+        run: python3 -m unittest discover -s tools/claude-code-watch/tests -v
+      - name: surface.toml matches the hooks ocgen registers
+        run: python3 tools/claude-code-watch/watch.py drift
+
+  watch:
+    name: report
+    needs: check
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      issue: ${{ steps.issue.outputs.number }}
+      changed: ${{ steps.issue.outputs.changed }}
+      # The issue's body, so the triage reads what the issue holds.
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch Claude Code's changelog and hooks reference
+        run: |
+          curl -fsSL --retry 3 --max-time 60 -o "$RUNNER_TEMP/CHANGELOG.md" "$CHANGELOG_URL"
+          # The report stands without the reference, and says when it had none.
+          curl -fsSL --retry 3 --max-time 60 -o "$RUNNER_TEMP/hooks.md" "$HOOKS_URL" \
+            || : > "$RUNNER_TEMP/hooks.md"
+      - name: Baseline from the closed watch issues
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue list --repo "$GITHUB_REPOSITORY" --label claude-code-watch --state closed \
+            --limit 30 --json body --jq '.[].body' > "$RUNNER_TEMP/closed.txt" \
+            || : > "$RUNNER_TEMP/closed.txt"
+          floor=$(python3 tools/claude-code-watch/watch.py marker "$RUNNER_TEMP/closed.txt")
+          echo "floor=$floor" >> "$GITHUB_OUTPUT"
+      - name: Report
+        id: report
+        env:
+          FLOOR: ${{ steps.baseline.outputs.floor }}
+        run: |
+          python3 tools/claude-code-watch/watch.py report \
+            --changelog "$RUNNER_TEMP/CHANGELOG.md" --hooks-doc "$RUNNER_TEMP/hooks.md" \
+            ${FLOOR:+--floor "$FLOOR"} \
+            --out "$RUNNER_TEMP/report.md" --json "$RUNNER_TEMP/report.json"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/report.json"
+          echo "has_findings=$(jq -r .has_findings "$RUNNER_TEMP/report.json")" >> "$GITHUB_OUTPUT"
+          delimiter="report_$(openssl rand -hex 16)"
+          {
+            echo "report<<$delimiter"
+            cat "$RUNNER_TEMP/report.md"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+      - name: Open or rewrite the watch issue
+        id: issue
+        if: steps.report.outputs.has_findings == 'true' && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title=$(jq -r .title "$RUNNER_TEMP/report.json")
+          through=$(jq -r .through "$RUNNER_TEMP/report.json")
+          gh label create claude-code-watch --repo "$GITHUB_REPOSITORY" --color 5319E7 \
+            --description "Claude Code changes that touch what ocgen uses" 2>/dev/null || true
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label claude-code-watch \
+            --state open --limit 1 --json number,body)
+          number=$(jq -r '.[0].number // empty' <<<"$open")
+          changed=true
+          if [ -z "$number" ]; then
+            url=$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --label claude-code-watch --body-file "$RUNNER_TEMP/report.md")
+            number=${url##*/}
+          else
+            # As GitHub returns it, less what a reader changes: CRLF, ticked boxes.
+            jq -r '.[0].body' <<<"$open" | tr -d '\r' | sed -E 's/^- \[[xX]\]/- [ ]/' \
+              > "$RUNNER_TEMP/open.md"
+            covered=$(python3 tools/claude-code-watch/watch.py marker "$RUNNER_TEMP/open.md")
+            if [ "$(cat "$RUNNER_TEMP/open.md")" = "$(cat "$RUNNER_TEMP/report.md")" ]; then
+              changed=false
+            else
+              gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --title "$title" \
+                --body-file "$RUNNER_TEMP/report.md"
+              if [ "$covered" != "$through" ]; then
+                gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body \
+                  "Claude Code is now at $through; this issue covered up to ${covered:-an earlier version}. The description above is rewritten to match, boxes unticked."
+              fi
+            fi
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+  triage:
+    name: triage with Claude Code
+    needs: watch
+    # Off unless the repository asks for it; needs the secret ANTHROPIC_API_KEY
+    # (or CLAUDE_CODE_OAUTH_TOKEN).
+    if: needs.watch.outputs.changed == 'true' && vars.CLAUDE_CODE_WATCH_TRIAGE == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      note: ${{ steps.claude.outputs.note }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The report the issue holds, not one built again: the changelog can
+      # move between the two jobs, and the comment answers the issue.
+      - name: The issue's report
+        env:
+          REPORT: ${{ needs.watch.outputs.report }}
+        run: printf '%s\n' "$REPORT" > "$RUNNER_TEMP/report.md"
+      - name: Install Claude Code
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Triage
+        id: claude
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          MODEL: ${{ vars.CLAUDE_CODE_WATCH_MODEL }}
+        run: |
+          claude --version
+          {
+            cat tools/claude-code-watch/triage-prompt.md
+            printf '\n<report>\n'
+            cat "$RUNNER_TEMP/report.md"
+            printf '</report>\n\n<files>\n'
+            git ls-files src templates/claude tests tools/claude-code-watch
+            printf '</files>\n'
+          } > "$RUNNER_TEMP/prompt.md"
+          # Read-only tools, and nothing from MCP: the report is Anthropic's
+          # text, not ours, and this session must not be able to act on it.
+          # Its reads stay in the checkout (Read, Glob and Grep refuse any
+          # other path): the key is in this process's environment, and what
+          # it writes is posted in a public issue (defuse redacts a key too).
+          claude -p "Follow the instructions in the text on standard input." \
+            --tools "Read,Glob,Grep" --disallowedTools "mcp__*" \
+            --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}' \
+            --max-turns 60 --max-budget-usd 3 --no-session-persistence \
+            --output-format text ${MODEL:+--model "$MODEL"} \
+            < "$RUNNER_TEMP/prompt.md" > "$RUNNER_TEMP/triage.md"
+          delimiter="note_$(openssl rand -hex 16)"
+          {
+            echo "note<<$delimiter"
+            head -c 30000 "$RUNNER_TEMP/triage.md" | python3 tools/claude-code-watch/watch.py defuse
+            echo
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+  comment:
+    name: post the triage
+    needs: [watch, triage]
+    if: needs.triage.outputs.note != ''
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Comment on the watch issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.watch.outputs.issue }}
+          NOTE: ${{ needs.triage.outputs.note }}
+        run: |
+          printf '%s\n\n%s\n' "$NOTE" \
+            "_An automated triage of the report above, from ocgen's source, which it could read and not change. Check it before acting on it._" \
+            | gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file -
