@@ -2489,7 +2489,7 @@ and inside the ocgen binary (`ocgen hook <name>`). The generated hook command us
 binary when a compatible ocgen is installed, and the script otherwise:
 
 ```sh
-if [ "$(ocgen hook --check 2>/dev/null)" = "ocgen-hooks 31" ]; then ocgen hook team-approval-gate; else sh ".../team-approval-gate.sh"; fi
+if [ "$(ocgen hook --check 2>/dev/null)" = "ocgen-hooks 32" ]; then ocgen hook team-approval-gate; else sh ".../team-approval-gate.sh"; fi
 ```
 
 - **The binary gives you** real JSON parsing instead of `grep`, and hooks that work on
@@ -2499,11 +2499,13 @@ if [ "$(ocgen hook --check 2>/dev/null)" = "ocgen-hooks 31" ]; then ocgen hook t
   too), opens them on `note`, opens a `/brief` brief's editor after each write and on `brief`, and asks for each document's other language version, `intent-draft`, which opens `/intent`'s issue draft (and, on `adr`, its intent files)
   in the browser, `intent-approvers`, which checks drafts against the current approvers, and
   `recap-github` and `github-read`, which answer `/recap`'s and Claude's GitHub requests, and
-  `worktree-notes`, which carries a worktree's notes into the main checkout, and `agent-model`, which
-  tells the lead when a subagent got another model: their scripts do nothing, so without
+  `worktree-notes`, which carries a worktree's notes into the main checkout, `agent-model`, which
+  tells the lead when a subagent got another model, and `worktree-config`, which gives a worktree
+  made with a plain `git worktree add` the project's config: their scripts do nothing, so without
   ocgen the ledgers stay Markdown only, a brief gets no page, nothing asks for a document's other language, `draft`, `note`, `adr` and `brief` reach Claude as typed, only `ocgen verify` and `ocgen edit intent` report a draft that misses an
   approver, `/recap` reports GitHub as not checked, Claude asks you to run gh, removing a
-  worktree deletes its notes, and the lead isn't told about a subagent's model.
+  worktree deletes its notes, the lead isn't told about a subagent's model, and such a worktree
+  stays without the config.
   They need only a POSIX `sh` (Git Bash on Windows): `jq` is used when present and is never
   required (without it, JSON escapes are decoded, and a command holding a `\b`, `\f` or `\u`
   escape is treated as high-impact), and Windows paths (`C:\Users\...`) are handled in both
@@ -2812,6 +2814,21 @@ Committing `.claude/` is optional. Both ways work:
   `.claude/agent-memory-local/`. Once anything under `.claude/` is tracked, ocgen stops adding the block and removes it. To
   switch, delete the `# ocgen:exclude` block from `.git/info/exclude`, then commit `.claude/`,
   `CLAUDE.md` and `.mcp.json`.
+- **A worktree made with a plain `git worktree add`:** Claude Code copies `.worktreeinclude` only
+  into the worktrees it makes itself (`claude --worktree`, desktop sessions, `isolation: worktree`
+  subagents). Git checks out committed files only, so a worktree that Claude, a subagent or a
+  script it runs makes with `git worktree add` would start with none of the config kept out of
+  git. A worker there would get no settings, hooks or rules: no gates, no authorship rule, no
+  `attribution` setting. So after a Bash command that names a worktree (the hook's `if`,
+  `Bash(*worktree*)`), the `worktree-config` hook looks at every other worktree of the repository.
+  One that has none of the files `.worktreeinclude` would copy gets them, the same set Claude Code
+  copies: untracked, git-ignored and listed there, links and `.claude/settings.local.json` left
+  out. A project in a subfolder fills its own folder of the worktree. A worktree with any of these
+  files already is left as it is, nothing is overwritten, and nothing is written through a link
+  that leads out of the worktree. Claude is told what was copied, and you see one line. It never
+  blocks. A worktree made earlier is filled the next time Claude runs such a command, `git worktree
+  list` included. This needs the ocgen binary. Worktrees you make in your own terminal are filled
+  only once Claude runs such a command.
 - **Detection:** `ocgen verify` ("`.claude/` config reaches worktrees"), `ocgen landscape` and
   `ocgen doctor` warn about any config file that is neither committed nor git-ignored, because no
   worktree gets it. With nothing committed, `ocgen doctor` fixes it. With `.claude/` committed, the

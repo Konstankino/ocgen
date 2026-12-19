@@ -260,6 +260,219 @@ pub fn sync_exclude(root: &Path) -> Result<Exclude> {
     Ok(outcome)
 }
 
+/// The files Claude Code copies from `root` into a new worktree: untracked,
+/// git-ignored and matched by `root`'s `.worktreeinclude` (gitignore syntax),
+/// relative to `root`, sorted. A folder git ignores whole is looked into only
+/// where a pattern names a path in it (`.claude/agents/**`), so `target/` or
+/// `node_modules/` are never walked; a pattern with no folder in it, or one that
+/// starts with a wildcard, matches what git lists by itself. `None` outside git
+/// or without the file.
+pub fn include_files(root: &Path) -> Option<Vec<String>> {
+    let text = fs::read_to_string(root.join(".worktreeinclude")).ok()?;
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?
+        .trim()
+        .to_string();
+    // The ignored files, and the folders an ignore pattern matches whole, from
+    // the repository's top (porcelain paths always are).
+    let status = git(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=all",
+            "--no-renames",
+            "--",
+            ".",
+        ],
+    )?;
+    let ignored: Vec<&str> = status
+        .split('\0')
+        .filter_map(|e| e.strip_prefix("!! ")?.strip_prefix(prefix.as_str()))
+        .filter(|p| !p.is_empty())
+        .collect();
+    // Each pattern's literal start (`.claude/rules/` of `.claude/rules/*.md`),
+    // and whether a wildcard follows it.
+    let places: Vec<(&str, bool)> = text
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim_end();
+            if l.is_empty() || l.starts_with('#') {
+                return None;
+            }
+            let l = l.strip_prefix('!').unwrap_or(l);
+            let l = l.strip_prefix('\\').unwrap_or(l);
+            let l = l.strip_prefix('/').unwrap_or(l);
+            let end = l.find(['*', '?', '[', '\\']).unwrap_or(l.len());
+            (l.trim_end_matches('/').contains('/') && end > 0).then(|| (&l[..end], end < l.len()))
+        })
+        .collect();
+    let mut specs = std::collections::BTreeSet::new();
+    for e in &ignored {
+        if !e.ends_with('/') {
+            specs.insert(e.to_string());
+            continue;
+        }
+        for (lit, wild) in &places {
+            if e.starts_with(lit) {
+                specs.insert(e.to_string());
+            } else if lit.starts_with(e) {
+                // The deepest folder the pattern names, or the file itself.
+                let spec = if *wild {
+                    &lit[..lit.rfind('/').map_or(0, |i| i + 1)]
+                } else {
+                    lit
+                };
+                specs.insert(spec.to_string());
+            }
+        }
+    }
+    let specs: Vec<String> = specs.into_iter().collect();
+    let mut files = std::collections::BTreeSet::new();
+    // A few hundred at a time keeps each command line short (Windows).
+    for chunk in specs.chunks(200) {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-per-directory=.worktreeinclude",
+            "--",
+        ];
+        args.extend(chunk.iter().map(String::as_str));
+        let out = git(root, &args)?;
+        files.extend(
+            out.split('\0')
+                .filter(|f| !f.is_empty())
+                .map(str::to_string),
+        );
+    }
+    Some(files.into_iter().collect())
+}
+
+/// What [`fill_worktrees`] copied into one worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filled {
+    /// The worktree's top folder, resolved.
+    pub worktree: PathBuf,
+    /// How many files were copied.
+    pub copied: usize,
+    /// The files that weren't, each with why.
+    pub failed: Vec<String>,
+}
+
+/// Give every other worktree of `root`'s repository that has none of
+/// [`include_files`] what Claude Code would have copied into it: a plain `git
+/// worktree add` (by an agent, a script or a person) checks out committed files
+/// only, so while the config is kept out of git, sessions there would run with
+/// no settings, hooks, rules, agents or skills. A worktree with any of these
+/// files already is left as it is: its config is its own from then on. Never
+/// overwrites a file, never writes through a link out of the worktree, skips
+/// links, and skips `.claude/settings.local.json`, which Claude Code reads from
+/// the main checkout in every worktree. Into `root`'s folder of each worktree
+/// (a project in a subfolder fills its own folder).
+pub fn fill_worktrees(root: &Path) -> Vec<Filled> {
+    let mut out = Vec::new();
+    let Some(list) = git(root, &["worktree", "list", "--porcelain"]) else {
+        return out;
+    };
+    let (Some(top), Some(prefix)) = (
+        git(root, &["rev-parse", "--show-toplevel"]),
+        git(root, &["rev-parse", "--show-prefix"]),
+    ) else {
+        return out;
+    };
+    let here = fs::canonicalize(top.trim()).ok();
+    let prefix = prefix.trim().trim_end_matches('/');
+    let mut files: Option<Vec<String>> = None;
+    for block in list.replace('\r', "").split("\n\n") {
+        let mut lines = block.lines();
+        let Some(path) = lines.next().and_then(|l| l.strip_prefix("worktree ")) else {
+            continue;
+        };
+        if lines.any(|l| l == "bare" || l.starts_with("prunable")) {
+            continue;
+        }
+        let wt = PathBuf::from(path);
+        let Ok(real) = fs::canonicalize(&wt) else {
+            continue;
+        };
+        if here.as_ref() == Some(&real) {
+            continue;
+        }
+        let dst = if prefix.is_empty() {
+            wt.clone()
+        } else {
+            wt.join(prefix)
+        };
+        if !dst.is_dir() {
+            continue;
+        }
+        let files = files.get_or_insert_with(|| include_files(root).unwrap_or_default());
+        if files.is_empty() {
+            break;
+        }
+        if files
+            .iter()
+            .any(|f| fs::symlink_metadata(dst.join(f)).is_ok())
+        {
+            continue;
+        }
+        let mut filled = Filled {
+            worktree: real.clone(),
+            copied: 0,
+            failed: Vec::new(),
+        };
+        for f in files.iter() {
+            if f == ".claude/settings.local.json" {
+                continue;
+            }
+            match copy_new(&root.join(f), &dst.join(f), &real) {
+                Ok(true) => filled.copied += 1,
+                Ok(false) => {}
+                Err(why) => filled.failed.push(format!("{f} ({why})")),
+            }
+        }
+        if filled.copied > 0 || !filled.failed.is_empty() {
+            out.push(filled);
+        }
+    }
+    out
+}
+
+/// Copy the regular file `from` to `to`, a path inside the worktree whose
+/// resolved top is `inside`, only if nothing is there: `Ok(false)` for a link
+/// or anything but a file.
+fn copy_new(from: &Path, to: &Path, inside: &Path) -> Result<bool, String> {
+    let meta = fs::symlink_metadata(from).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    let parent = to.parent().ok_or("no folder")?;
+    // The nearest folder that exists must resolve inside the worktree, so a
+    // committed link (`.claude` → elsewhere) never takes the copy out of it.
+    let mut near = parent;
+    while fs::symlink_metadata(near).is_err() {
+        near = near.parent().ok_or("no folder")?;
+    }
+    if !fs::canonicalize(near).is_ok_and(|n| n.starts_with(inside)) {
+        return Err("its folder leads out of the worktree".into());
+    }
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut src = fs::File::open(from).map_err(|e| e.to_string())?;
+    let mut dst = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|e| e.to_string())?;
+    std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
+    let _ = dst.set_permissions(meta.permissions());
+    Ok(true)
+}
+
 /// Whether ocgen's block for `root` is in its repository's `.git/info/exclude`.
 pub fn excluded_locally(root: &Path) -> bool {
     exclude_location(root)
@@ -289,6 +502,37 @@ mod tests {
         assert!(exclude_block("").starts_with("# ocgen:exclude .\n"));
         assert!(exclude_block("").contains("\n/.claude/settings.json\n"));
         assert!(exclude_block("svc/").contains("\n/svc/.claude/settings.json\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_stays_in_the_worktree_and_never_overwrites() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, wt, out) = (
+            t.path().join("src"),
+            t.path().join("wt"),
+            t.path().join("out"),
+        );
+        for d in [&src, &wt, &out] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(src.join("f"), "x\n").unwrap();
+        std::os::unix::fs::symlink(src.join("f"), src.join("link")).unwrap();
+        // A committed link that leads out of the worktree.
+        std::os::unix::fs::symlink(&out, wt.join(".claude")).unwrap();
+        let inside = fs::canonicalize(&wt).unwrap();
+
+        assert!(copy_new(&src.join("f"), &wt.join(".claude/rules/f"), &inside).is_err());
+        assert!(!out.join("rules").exists());
+        assert_eq!(
+            copy_new(&src.join("link"), &wt.join("l"), &inside),
+            Ok(false)
+        );
+        assert!(!wt.join("l").exists());
+        assert_eq!(copy_new(&src.join("f"), &wt.join("a/f"), &inside), Ok(true));
+        fs::write(wt.join("a/f"), "mine\n").unwrap();
+        assert!(copy_new(&src.join("f"), &wt.join("a/f"), &inside).is_err());
+        assert_eq!(fs::read_to_string(wt.join("a/f")).unwrap(), "mine\n");
     }
 
     #[test]

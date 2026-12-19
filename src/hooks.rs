@@ -23,7 +23,7 @@ use serde_json::Value;
 /// embedded in the ocgen that generated the project (hook scripts can't be
 /// overridden from the template dir), so they implement the same protocol —
 /// unless someone edits the project's copies by hand.
-pub const PROTOCOL: &str = "ocgen-hooks 31";
+pub const PROTOCOL: &str = "ocgen-hooks 32";
 
 /// How long Claude Code lets a gate that runs the project check (SubagentStop,
 /// TaskCompleted) take, in seconds: its hook `timeout`. Claude Code treats a
@@ -37,7 +37,7 @@ pub const CHECK_TIMEOUT_MAX: u64 = CHECK_GATE_TIMEOUT - 60;
 
 /// Every hook `ocgen hook <name>` accepts (matching the script names minus `.sh`;
 /// `check-broker`, an unregistered prototype, has no script: see `src/broker.rs`).
-pub const NAMES: [&str; 24] = [
+pub const NAMES: [&str; 25] = [
     "subagent-confidence-gate",
     "team-task-completed",
     "team-task-created",
@@ -61,6 +61,7 @@ pub const NAMES: [&str; 24] = [
     "worker-commit",
     "escalations-report",
     "agent-model",
+    "worktree-config",
     "check-broker",
 ];
 
@@ -505,6 +506,7 @@ pub fn run(name: &str, payload: &str, env: &HashMap<String, String>) -> Outcome 
         "worker-commit" => h.worker_commit(),
         "escalations-report" => h.escalations_report(),
         "agent-model" => h.agent_model(),
+        "worktree-config" => h.worktree_config(),
         "check-broker" => h.check_broker(),
         other => Outcome {
             code: 1,
@@ -1852,6 +1854,78 @@ impl<'a> Hook<'a> {
              work was meant for {want}: say which model it ran on wherever you use its result, \
              and run it again on {want} when that matters for the task."
         ))
+    }
+
+    /// PostToolUse (Bash, for a command that names a worktree): give a worktree
+    /// made with a plain `git worktree add` the project's config. Git checks out
+    /// committed files only, and Claude Code copies `.worktreeinclude` only into
+    /// the worktrees it makes itself, so while `.claude/` is kept out of git, a
+    /// worker there would run with no settings, hooks, rules, agents or skills:
+    /// no gates, no authorship rule, no attribution setting. Each worktree with
+    /// none of those files gets the copy Claude Code would have made
+    /// ([`crate::gitcheck::fill_worktrees`]); one with any of them is left as it
+    /// is. A note for Claude and a line for the user, never a block.
+    fn worktree_config(&self) -> Outcome {
+        let cmd = self
+            .json
+            .pointer("/tool_input/command")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !cmd.contains("worktree") || self.probe() {
+            return Outcome::allow();
+        }
+        let filled = crate::gitcheck::fill_worktrees(&self.project());
+        if filled.is_empty() {
+            return Outcome::allow();
+        }
+        let mut note = Vec::new();
+        let mut said = Vec::new();
+        for f in &filled {
+            let wt = crate::paths::for_shell(&f.worktree);
+            let mut line = format!(
+                "ocgen: the worktree {wt} had none of this project's git-ignored Claude config (a \
+                 plain `git worktree add` checks out committed files only), so ocgen copied the {} \
+                 file(s) `.worktreeinclude` lists into it, as Claude Code does for the worktrees it \
+                 makes: the project's settings, hooks, rules, agents and skills apply there too.",
+                f.copied
+            );
+            if !f.failed.is_empty() {
+                const SHOWN: usize = 3;
+                let mut list = f
+                    .failed
+                    .iter()
+                    .take(SHOWN)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if f.failed.len() > SHOWN {
+                    list.push_str(&format!("; and {} more", f.failed.len() - SHOWN));
+                }
+                line.push_str(&format!(" Not copied: {list}."));
+            }
+            note.push(line);
+            said.push(format!(
+                "ocgen copied this project's Claude config ({} files) into the worktree {wt}{}.",
+                f.copied,
+                if f.failed.is_empty() {
+                    String::new()
+                } else {
+                    format!("; {} could not be copied", f.failed.len())
+                }
+            ));
+        }
+        let out = serde_json::json!({
+            "systemMessage": said.join(" "),
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": note.join(" "),
+            }
+        });
+        Outcome {
+            code: 0,
+            stdout: format!("{out}\n"),
+            stderr: String::new(),
+        }
     }
 
     /// PostToolUse (Agent) and Stop: tell the lead about the agents the loop
