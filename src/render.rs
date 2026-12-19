@@ -2331,6 +2331,13 @@ impl Project {
             let body = templates::load_embedded("claude/hooks/agent-model.sh")?;
             components.push(("hooks/agent-model.sh".to_string(), body));
         }
+        // A worktree made with a plain `git worktree add` gets the config
+        // `.worktreeinclude` lists (its stand-in script does nothing). Every
+        // project that has a `.worktreeinclude`, like the file itself.
+        if self.claude.output.project || !self.claude.output.plugin {
+            let body = templates::load_embedded("claude/hooks/worktree-config.sh")?;
+            components.push(("hooks/worktree-config.sh".to_string(), body));
+        }
 
         // Workflow commands ship as skills (`.claude/commands` is legacy): same
         // templates, rendered to skills/<name>/SKILL.md with a `name` and — for the
@@ -3450,6 +3457,21 @@ impl Project {
                 json!({ "matcher": "Write|Edit|MultiEdit", "hooks": [ carry.clone() ] }),
             );
             push("Stop", json!({ "hooks": [ carry ] }));
+        }
+        if !dir.starts_with("${CLAUDE_PLUGIN_ROOT}") {
+            // A plain `git worktree add` checks out committed files only, so a
+            // worktree made that way (by Claude, a subagent or a script it runs)
+            // would start with none of the config kept out of git: after the
+            // command, the worktree gets what Claude Code copies into its own.
+            // Only for a command that names a worktree (the `if`; Claude Code
+            // checks each subcommand). The project's `.worktreeinclude` is read,
+            // so the plugin's copy has nothing to do. Never a block.
+            let mut fill = command_hook(hook_cmd(prefix, dir, "worktree-config.sh"));
+            fill["if"] = json!("Bash(*worktree*)");
+            push(
+                "PostToolUse",
+                json!({ "matcher": "Bash", "hooks": [ fill ] }),
+            );
         }
         // Deterministic line for every WebFetch: HTTPS, trusted docs sites only.
         push(

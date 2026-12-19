@@ -380,3 +380,306 @@ fn verify_warns_when_a_worktree_would_miss_config() {
         "{detail}"
     );
 }
+
+// ------------------------------------------- a plain `git worktree add` --
+
+/// What the main session's Bash call hands the PostToolUse hook.
+fn bash_call(command: &str, cwd: &Path) -> String {
+    serde_json::json!({
+        "session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": { "command": command },
+        "tool_response": { "stdout": "", "stderr": "", "interrupted": false },
+        "cwd": ocgen::paths::for_shell(cwd),
+    })
+    .to_string()
+}
+
+fn hook_env(project: &Path) -> std::collections::HashMap<String, String> {
+    [(
+        "CLAUDE_PROJECT_DIR".to_string(),
+        ocgen::paths::for_shell(project),
+    )]
+    .into_iter()
+    .collect()
+}
+
+/// The hook's PostToolUse output: (note for Claude, message for the user).
+fn notes(o: &ocgen::hooks::Outcome) -> (String, String) {
+    assert_eq!(o.code, 0, "{o:?}");
+    if o.stdout.trim().is_empty() {
+        return (String::new(), String::new());
+    }
+    let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    let text = |p: &str| {
+        v.pointer(p)
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    (
+        text("/hookSpecificOutput/additionalContext"),
+        text("/systemMessage"),
+    )
+}
+
+/// A repository with one commit (a worktree needs one), its Claude config
+/// generated and kept out of git, plus what isn't config: notes, runtime
+/// state and the worktrees folder, which a worktree never gets.
+fn repo_with_config(top: &Path) -> PathBuf {
+    let main = top.join("main");
+    fs::create_dir_all(&main).unwrap();
+    git_ok(&main, &["init", "-q"]);
+    fs::write(main.join("README"), "x\n").unwrap();
+    fs::write(main.join(".gitignore"), ".env\n").unwrap();
+    git_ok(&main, &["add", "README", ".gitignore"]);
+    git_ok(&main, &["commit", "-q", "-m", "init"]);
+    claude_project("plain-wt").scaffold(&main, false).unwrap();
+    for (rel, body) in [
+        (".env", "KEY=1\n"),
+        (".claude/agent-memory/reviewer/MEMORY.md", "remembered\n"),
+        (".claude/notes/study.md", "a note\n"),
+        (".claude/worktrees/w1/x", "x\n"),
+    ] {
+        let path = main.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    main
+}
+
+/// The heads-up that started this: a lead made a worktree with a plain `git
+/// worktree add`, which checks out only committed files, so a worker there
+/// started with no rules, hooks or settings — no authorship rule, no
+/// attribution setting. After the lead's command, the worktree gets what
+/// Claude Code copies into the worktrees it makes itself.
+#[test]
+fn a_plain_git_worktree_gets_the_config_claude_code_would_copy() {
+    let top = tempdir().unwrap();
+    let main = repo_with_config(top.path());
+    git_ok(&main, &["worktree", "add", "-q", "../pr1"]);
+    let wt = top.path().join("pr1");
+    assert!(!wt.join(".claude/rules/ocgen-workflow.md").exists());
+
+    let want = worktree_copy(&main);
+    assert_eq!(
+        gitcheck::include_files(&main).unwrap(),
+        {
+            let mut w = want.clone();
+            w.sort();
+            w
+        },
+        "the files Claude Code would copy"
+    );
+
+    let o = ocgen::hooks::run(
+        "worktree-config",
+        &bash_call("git worktree add ../pr1 -b pr1", &main),
+        &hook_env(&main),
+    );
+    let (note, said) = notes(&o);
+    for rel in &want {
+        assert_eq!(
+            fs::read(wt.join(rel)).ok(),
+            fs::read(main.join(rel)).ok(),
+            "{rel}"
+        );
+    }
+    for rel in [
+        ".claude/rules/ocgen-workflow.md",
+        ".claude/settings.json",
+        "CLAUDE.md",
+        ".env",
+        ".claude/agent-memory/reviewer/MEMORY.md",
+    ] {
+        assert!(wt.join(rel).is_file(), "{rel}");
+    }
+    let hook = first_file(&main, ".claude/hooks");
+    assert!(wt.join(&hook).is_file(), "{hook}");
+    // Notes, runtime state and the worktrees stay where they are.
+    assert!(!wt.join(".claude/notes").exists());
+    assert!(!wt.join(".claude/worktrees").exists());
+    // The copies are git-ignored there too: the worktree has no changes.
+    assert_eq!(
+        git_ok(&wt, &["status", "--porcelain", "--untracked-files=all"]),
+        ""
+    );
+    let shown = ocgen::paths::for_shell(&wt.canonicalize().unwrap());
+    let n = want.len().to_string();
+    assert!(
+        note.contains(&shown) && note.contains(&n) && note.contains(".worktreeinclude"),
+        "{note}"
+    );
+    assert!(said.contains(&shown) && said.contains(&n), "{said}");
+
+    // Once there, the config is the worktree's own: nothing is copied again.
+    fs::write(wt.join("CLAUDE.md"), "edited in the worktree\n").unwrap();
+    let again = ocgen::hooks::run(
+        "worktree-config",
+        &bash_call("git worktree list", &main),
+        &hook_env(&main),
+    );
+    assert_eq!(notes(&again), (String::new(), String::new()));
+    assert_eq!(
+        fs::read_to_string(wt.join("CLAUDE.md")).unwrap(),
+        "edited in the worktree\n"
+    );
+}
+
+/// Only a worktree command, run for real, starts a copy; a worktree that has
+/// any of the config already is left as it is; the main checkout is never
+/// written.
+#[test]
+fn the_copy_waits_for_a_worktree_command_and_never_overwrites() {
+    let top = tempdir().unwrap();
+    let main = repo_with_config(top.path());
+    git_ok(&main, &["worktree", "add", "-q", "../wt"]);
+    let wt = top.path().join("wt");
+
+    let o = ocgen::hooks::run("worktree-config", &bash_call("ls", &main), &hook_env(&main));
+    assert_eq!(notes(&o), (String::new(), String::new()));
+    assert!(!wt.join(".claude").exists());
+
+    // verify's probe decides but changes nothing.
+    let mut probe = hook_env(&main);
+    probe.insert("OCGEN_HOOK_PROBE".into(), "1".into());
+    let o = ocgen::hooks::run(
+        "worktree-config",
+        &bash_call("git worktree add ../wt", &main),
+        &probe,
+    );
+    assert_eq!(notes(&o), (String::new(), String::new()));
+    assert!(!wt.join(".claude").exists());
+
+    // A worktree that already has some of it is someone's own setup.
+    fs::write(wt.join("CLAUDE.md"), "mine\n").unwrap();
+    let before = git_ok(
+        &main,
+        &[
+            "status",
+            "--porcelain",
+            "--ignored",
+            "--untracked-files=all",
+        ],
+    );
+    let o = ocgen::hooks::run(
+        "worktree-config",
+        &bash_call("git -C . worktree add ../wt", &main),
+        &hook_env(&main),
+    );
+    assert_eq!(notes(&o), (String::new(), String::new()));
+    assert_eq!(fs::read_to_string(wt.join("CLAUDE.md")).unwrap(), "mine\n");
+    assert!(!wt.join(".claude").exists());
+    assert_eq!(
+        git_ok(
+            &main,
+            &[
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=all"
+            ]
+        ),
+        before
+    );
+}
+
+/// A project in a subfolder fills its own folder of the worktree, from its own
+/// `.worktreeinclude`, and nothing above it.
+#[test]
+fn a_project_in_a_subfolder_fills_its_folder_of_the_worktree() {
+    let top = tempdir().unwrap();
+    let main = top.path().join("main");
+    let svc = main.join("svc/api");
+    fs::create_dir_all(&svc).unwrap();
+    git_ok(&main, &["init", "-q"]);
+    fs::write(svc.join("README"), "x\n").unwrap();
+    git_ok(&main, &["add", "svc/api/README"]);
+    git_ok(&main, &["commit", "-q", "-m", "init"]);
+    claude_project("svc").scaffold(&svc, false).unwrap();
+    git_ok(&main, &["worktree", "add", "-q", "../wt"]);
+    let wt = top.path().join("wt");
+
+    let o = ocgen::hooks::run(
+        "worktree-config",
+        &bash_call("cd ../.. && git worktree add ../wt", &svc),
+        &hook_env(&svc),
+    );
+    let (note, _) = notes(&o);
+    assert!(!note.is_empty(), "{o:?}");
+    for rel in [
+        ".claude/settings.json",
+        ".claude/rules/ocgen-workflow.md",
+        "CLAUDE.md",
+    ] {
+        assert_eq!(
+            fs::read(wt.join("svc/api").join(rel)).ok(),
+            fs::read(svc.join(rel)).ok(),
+            "{rel}"
+        );
+    }
+    assert!(!wt.join(".claude").exists());
+    assert!(!wt.join("CLAUDE.md").exists());
+}
+
+/// Every project gets the hook, after a Bash command that names a worktree
+/// (the hook's `if`); its script stand-in, for a machine without a matching
+/// ocgen, says nothing. The plugin's copy has no `.worktreeinclude` to read.
+#[test]
+fn worktree_commands_run_the_config_hook() {
+    let dir = tempdir().unwrap();
+    let mut p = claude_project("hooked");
+    p.claude.output.plugin = true;
+    p.claude.output.project = true;
+    p.scaffold(dir.path(), false).unwrap();
+    let table = |rel: &str| -> Vec<serde_json::Value> {
+        let v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join(rel)).unwrap()).unwrap();
+        v["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| g["matcher"] == "Bash")
+            .flat_map(|g| g["hooks"].as_array().unwrap().clone())
+            .filter(|h| {
+                h["command"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("worktree-config")
+            })
+            .collect()
+    };
+    let hooks = table(".claude/settings.json");
+    assert_eq!(hooks.len(), 1, "{hooks:#?}");
+    assert_eq!(hooks[0]["if"], "Bash(*worktree*)");
+    assert!(hooks[0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("ocgen hook worktree-config"));
+    assert!(table("plugin/hooked/hooks/hooks.json").is_empty());
+    assert!(ocgen::hooks::NAMES.contains(&"worktree-config"));
+
+    let script = dir.path().join(".claude/hooks/worktree-config.sh");
+    let mut child = Command::new("sh")
+        .arg(&script)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(bash_call("git worktree add ../x", dir.path()).as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        (
+            out.status.code(),
+            out.stdout.as_slice(),
+            out.stderr.as_slice()
+        ),
+        (Some(0), &b""[..], &b""[..])
+    );
+}
